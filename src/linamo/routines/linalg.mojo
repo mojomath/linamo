@@ -1006,57 +1006,8 @@ def solve[
             + " rows.",
         )
 
-    var k = b.ncols()  # number of right-hand sides
-
-    # LU decompose: PA = LU
-    var lu_result = lu(A)
-    ref L = lu_result[0]
-    ref U = lu_result[1]
-    ref piv = lu_result[2]
-
-    # Back substitution divides by U's diagonal. IEEE division by a zero there
-    # would not fail but return infinities and NaN as if they were a solution.
-    for i in range(n):
-        if U._data[i * n + i] == 0:
-            raise ValueError(
-                function="solve()",
-                message="Coefficient matrix A is singular.",
-            )
-
-    # Permute rows of b according to piv: Pb
-    var pb_data = List[Scalar[dtype]](unsafe_uninit_length=n * k)
-    for i in range(n):
-        var src_row = piv[i]
-        for j in range(k):
-            pb_data[i * k + j] = b[src_row, j]
-
-    # Allocate solution workspace x (n x k), row-major.
-    var x_data = List[Scalar[dtype]](length=n * k, fill=0)
-
-    # For each right-hand side column:
-    for col in range(k):
-        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
-        var y = List[Scalar[dtype]](unsafe_uninit_length=n)
-        for i in range(n):
-            var s: Scalar[dtype] = pb_data[i * k + col]
-            for j2 in range(i):
-                s -= L._data[i * n + j2] * y[j2]
-            y[i] = s
-
-        # Back substitution: Ux = y
-        for i in range(n - 1, -1, -1):
-            var s: Scalar[dtype] = y[i]
-            for j2 in range(i + 1, n):
-                s -= U._data[i * n + j2] * x_data[j2 * k + col]
-            x_data[i * k + col] = s / U._data[i * n + i]
-
-    return Matrix[Scalar[dtype]](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+    var factors = lu(A)
+    return _lu_substitute(factors[0], factors[1], factors[2], b, "solve()")
 
 
 def _solve_core[
@@ -1107,56 +1058,8 @@ def _solve_core[
             + " rows.",
         )
 
-    var k = b.ncols()  # number of right-hand sides
-    var zero = T.zero()
-
-    # LU decompose: PA = LU
-    var lu_result = _lu_core[larger=larger](A)
-    ref L = lu_result[0]
-    ref U = lu_result[1]
-    ref piv = lu_result[2]
-
-    for i in range(n):
-        if U._data[i * n + i] == zero:
-            raise ValueError(
-                function="solve()",
-                message="Coefficient matrix A is singular.",
-            )
-
-    # Permute rows of b according to piv: Pb
-    var pb_data = List[T](length=n * k, fill=zero)
-    for i in range(n):
-        var src_row = piv[i]
-        for j in range(k):
-            pb_data[i * k + j] = b[src_row, j].copy()
-
-    # Allocate solution workspace x (n x k), row-major.
-    var x_data = List[T](length=n * k, fill=zero)
-
-    # For each right-hand side column:
-    for col in range(k):
-        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
-        var y = List[T](length=n, fill=zero)
-        for i in range(n):
-            var s = pb_data[i * k + col].copy()
-            for j2 in range(i):
-                s = s - L._data[i * n + j2] * y[j2]
-            y[i] = s^
-
-        # Back substitution: Ux = y
-        for i in range(n - 1, -1, -1):
-            var s = y[i].copy()
-            for j2 in range(i + 1, n):
-                s = s - U._data[i * n + j2] * x_data[j2 * k + col]
-            x_data[i * k + col] = s / U._data[i * n + i]
-
-    return Matrix[T](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+    var factors = _lu_core[larger=larger](A)
+    return _lu_substitute_core(factors[0], factors[1], factors[2], b, "solve()")
 
 
 def solve[
@@ -1207,6 +1110,333 @@ def solve[
             singular.
     """
     return _solve_core[larger=_larger_magnitude_complex[d]](A, b)
+
+
+# ===---------------------------------------------------------------------- ===#
+# Solving from an LU factorisation
+# ===---------------------------------------------------------------------- ===#
+# `solve` is `lu` followed by two triangular solves. `solve_lu` is the second
+# half alone, for a caller who factors A once and solves for many right-hand
+# sides. Both run the same helper: `_lu_substitute` over `Scalar` elements and
+# `_lu_substitute_core` over the `Numeric` ones, which include `Complex`.
+#
+# The helpers read L and U by index rather than through `_data`, so factors
+# that a caller built or reordered work too, whatever their layout.
+
+
+def _check_lu_factors(
+    l_rows: Int,
+    l_cols: Int,
+    u_rows: Int,
+    u_cols: Int,
+    piv: List[Int],
+    b_rows: Int,
+    function: String,
+) raises:
+    """Raises unless L, U, P and b fit together as `lu` would leave them.
+
+    Args:
+        l_rows: The number of rows of L.
+        l_cols: The number of columns of L.
+        u_rows: The number of rows of U.
+        u_cols: The number of columns of U.
+        piv: The row permutation P.
+        b_rows: The number of rows of b.
+        function: The public routine to name in the error.
+
+    Raises:
+        ValueError: If L or U is not square, if their sizes differ, if P is
+            not a permutation of `0..n-1`, or if b does not have n rows.
+    """
+    var n = u_rows
+    if l_rows != l_cols or u_rows != u_cols or l_rows != n:
+        raise ValueError(
+            function=function,
+            message=String(
+                "L and U must be square and of one size, got L ",
+                l_rows,
+                "x",
+                l_cols,
+                " and U ",
+                u_rows,
+                "x",
+                u_cols,
+                ".",
+            ),
+        )
+    # An entry of P is a row index into b, read without a bounds check, so
+    # it has to be checked here.
+    var seen = List[Bool](length=n, fill=False)
+    var is_permutation = len(piv) == n
+    if is_permutation:
+        for i in range(n):
+            var r = piv[i]
+            if r < 0 or r >= n or seen[r]:
+                is_permutation = False
+                break
+            seen[r] = True
+    if not is_permutation:
+        raise ValueError(
+            function=function,
+            message=String(
+                "P must be a permutation of 0..", n - 1, ", as `lu` returns."
+            ),
+        )
+    if b_rows != n:
+        raise ValueError(
+            function=function,
+            message=String(
+                "Dimensions of the factors and b do not match: L and U are ",
+                n,
+                "x",
+                n,
+                " but b has ",
+                b_rows,
+                " rows.",
+            ),
+        )
+
+
+def _lu_substitute[
+    dtype: DType, origin_l: Origin, origin_u: Origin, origin_b: Origin, //
+](
+    L: MatrixView[Scalar[dtype], origin_l],
+    U: MatrixView[Scalar[dtype], origin_u],
+    piv: List[Int],
+    b: MatrixView[Scalar[dtype], origin_b],
+    function: String,
+) raises -> Matrix[Scalar[dtype]]:
+    """Solves `P A x = L U x = P b` given the factors of `lu`.
+
+    Parameters:
+        dtype: The dtype of the matrix elements.
+        origin_l: The origin of L.
+        origin_u: The origin of U.
+        origin_b: The origin of the right-hand side.
+
+    Args:
+        L: The unit lower-triangular factor.
+        U: The upper-triangular factor.
+        piv: The row permutation: row i of `P A` is row `piv[i]` of A.
+        b: The right-hand side, with as many rows as L.
+        function: The public routine to name in an error.
+
+    Returns:
+        A new matrix holding the solution, with the shape of b.
+
+    Raises:
+        ValueError: If the factors and b do not fit together, or if U has a
+            zero on its diagonal.
+    """
+    _check_lu_factors(
+        L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
+    )
+    var n = U.nrows()
+    var k = b.ncols()  # number of right-hand sides
+
+    # Back substitution divides by U's diagonal. IEEE division by a zero there
+    # would not fail but return infinities and NaN as if they were a solution.
+    for i in range(n):
+        if U[i, i] == 0:
+            raise ValueError(
+                function=function,
+                message="Coefficient matrix A is singular.",
+            )
+
+    # Permute rows of b according to piv: Pb
+    var pb_data = List[Scalar[dtype]](unsafe_uninit_length=n * k)
+    for i in range(n):
+        var src_row = piv[i]
+        for j in range(k):
+            pb_data[i * k + j] = b[src_row, j]
+
+    # Allocate solution workspace x (n x k), row-major.
+    var x_data = List[Scalar[dtype]](length=n * k, fill=0)
+
+    # For each right-hand side column:
+    for col in range(k):
+        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
+        var y = List[Scalar[dtype]](unsafe_uninit_length=n)
+        for i in range(n):
+            var s: Scalar[dtype] = pb_data[i * k + col]
+            for j2 in range(i):
+                s -= L[i, j2] * y[j2]
+            y[i] = s
+
+        # Back substitution: Ux = y
+        for i in range(n - 1, -1, -1):
+            var s: Scalar[dtype] = y[i]
+            for j2 in range(i + 1, n):
+                s -= U[i, j2] * x_data[j2 * k + col]
+            x_data[i * k + col] = s / U[i, i]
+
+    return Matrix[Scalar[dtype]](
+        buffer=x_data^,
+        nrows=n,
+        ncols=k,
+        row_stride=k,
+        col_stride=1,
+    )
+
+
+def _lu_substitute_core[
+    T: Numeric & Equatable,
+    origin_l: Origin,
+    origin_u: Origin,
+    origin_b: Origin,
+    //,
+](
+    L: MatrixView[T, origin_l],
+    U: MatrixView[T, origin_u],
+    piv: List[Int],
+    b: MatrixView[T, origin_b],
+    function: String,
+) raises -> Matrix[T]:
+    """Solves `P A x = L U x = P b` given the factors of `lu`.
+
+    Parameters:
+        T: The type of the matrix elements.
+        origin_l: The origin of L.
+        origin_u: The origin of U.
+        origin_b: The origin of the right-hand side.
+
+    Args:
+        L: The unit lower-triangular factor.
+        U: The upper-triangular factor.
+        piv: The row permutation: row i of `P A` is row `piv[i]` of A.
+        b: The right-hand side, with as many rows as L.
+        function: The public routine to name in an error.
+
+    Returns:
+        A new matrix holding the solution, with the shape of b.
+
+    Raises:
+        ValueError: If the factors and b do not fit together, or if U has a
+            zero on its diagonal.
+    """
+    _check_lu_factors(
+        L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
+    )
+    var n = U.nrows()
+    var k = b.ncols()  # number of right-hand sides
+    var zero = T.zero()
+
+    for i in range(n):
+        if U[i, i] == zero:
+            raise ValueError(
+                function=function,
+                message="Coefficient matrix A is singular.",
+            )
+
+    # Permute rows of b according to piv: Pb
+    var pb_data = List[T](length=n * k, fill=zero)
+    for i in range(n):
+        var src_row = piv[i]
+        for j in range(k):
+            pb_data[i * k + j] = b[src_row, j].copy()
+
+    # Allocate solution workspace x (n x k), row-major.
+    var x_data = List[T](length=n * k, fill=zero)
+
+    # For each right-hand side column:
+    for col in range(k):
+        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
+        var y = List[T](length=n, fill=zero)
+        for i in range(n):
+            var s = pb_data[i * k + col].copy()
+            for j2 in range(i):
+                s = s - L[i, j2] * y[j2]
+            y[i] = s^
+
+        # Back substitution: Ux = y
+        for i in range(n - 1, -1, -1):
+            var s = y[i].copy()
+            for j2 in range(i + 1, n):
+                s = s - U[i, j2] * x_data[j2 * k + col]
+            x_data[i * k + col] = s / U[i, i]
+
+    return Matrix[T](
+        buffer=x_data^,
+        nrows=n,
+        ncols=k,
+        row_stride=k,
+        col_stride=1,
+    )
+
+
+def solve_lu[
+    dtype: DType, origin_b: Origin, //
+](
+    factors: Tuple[Matrix[Scalar[dtype]], Matrix[Scalar[dtype]], List[Int]],
+    b: MatrixView[Scalar[dtype], origin_b],
+) raises -> Matrix[Scalar[dtype]]:
+    """Solves Ax = b for x from the LU factorisation of A.
+
+    `factors` is the triple `(L, U, P)` that `lu(A)` returns, passed as it
+    comes. `solve(A, b)` factors A on every call; with `solve_lu` you factor
+    it once and solve for as many right-hand sides as you like, each costing
+    two triangular solves rather than a new elimination:
+
+    ```mojo
+    var f = lu(A)
+    var x1 = solve_lu(f, b1)
+    var x2 = solve_lu(f, b2)
+    ```
+
+    A is singular when U has an exact zero on its diagonal, as in `solve`.
+
+    Parameters:
+        dtype: The dtype of the matrix elements.
+        origin_b: The origin of the right-hand side.
+
+    Args:
+        factors: The triple `(L, U, P)` from `lu(A)`.
+        b: The right-hand side, an `n x 1` column or an `n x k` matrix for
+            several right-hand sides.
+
+    Returns:
+        A new matrix holding the solution, with the shape of b.
+
+    Raises:
+        ValueError: If L and U are not square and of one size, if P is not a
+            permutation, if b does not have as many rows as L, or if A is
+            singular.
+    """
+    return _lu_substitute(factors[0], factors[1], factors[2], b, "solve_lu()")
+
+
+def solve_lu[
+    T: Numeric & Equatable, origin_b: Origin, //
+](
+    factors: Tuple[Matrix[T], Matrix[T], List[Int]],
+    b: MatrixView[T, origin_b],
+) raises -> Matrix[T]:
+    """Solves Ax = b for x from the LU factorisation of A.
+
+    The form for arbitrary-precision and complex elements. It is as the
+    floating-point overload describes; over `Decimal` the factors are exact,
+    so every right-hand side is solved exactly.
+
+    Parameters:
+        T: The type of the matrix elements.
+        origin_b: The origin of the right-hand side.
+
+    Args:
+        factors: The triple `(L, U, P)` from `lu(A)`.
+        b: The right-hand side, an `n x 1` column or an `n x k` matrix for
+            several right-hand sides.
+
+    Returns:
+        A new matrix holding the solution, with the shape of b.
+
+    Raises:
+        ValueError: If L and U are not square and of one size, if P is not a
+            permutation, if b does not have as many rows as L, or if A is
+            singular.
+    """
+    return _lu_substitute_core(
+        factors[0], factors[1], factors[2], b, "solve_lu()"
+    )
 
 
 def inv[
@@ -2480,6 +2710,159 @@ def svd[
             buffer=vh_data^, nrows=pr, ncols=pc, row_stride=pc, col_stride=1
         ),
     )
+
+
+# ===---------------------------------------------------------------------- ===#
+# Symmetry
+# ===---------------------------------------------------------------------- ===#
+# As SciPy's `scipy.linalg.issymmetric`: a non-square matrix raises, an empty
+# one is symmetric, the comparison is exact unless a tolerance is given, and a
+# complex matrix is compared with its plain transpose, not the conjugate one.
+# Only the pairs above the diagonal are compared; an entry on the diagonal
+# faces itself.
+
+
+def _check_square_for_symmetry(nrows: Int, ncols: Int) raises:
+    """Raises unless the matrix is square.
+
+    Args:
+        nrows: The number of rows.
+        ncols: The number of columns.
+
+    Raises:
+        ValueError: If `nrows != ncols`.
+    """
+    if nrows != ncols:
+        raise ValueError(
+            function="issymmetric()",
+            message=String(
+                "Matrix must be square, got ", nrows, "x", ncols, "."
+            ),
+        )
+
+
+def issymmetric[
+    dtype: DType, origin: Origin, //
+](
+    view: MatrixView[Scalar[dtype], origin],
+    *,
+    atol: Float64 = 0,
+    rtol: Float64 = 0,
+) raises -> Bool:
+    """Returns whether a square matrix equals its transpose.
+
+    With the default tolerances the test is exact: every `a[i, j]` must equal
+    `a[j, i]`. Given `atol` or `rtol`, a pair passes if
+    `|a[i, j] - a[j, i]| <= atol + rtol * |a[j, i]|`, as in `numpy.allclose`.
+    Equal infinities match; a NaN off the diagonal never does.
+
+    Parameters:
+        dtype: The dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The square matrix or view to test.
+        atol: The absolute tolerance. Defaults to 0.
+        rtol: The relative tolerance. Defaults to 0.
+
+    Returns:
+        True if the matrix is symmetric within the tolerances.
+
+    Raises:
+        ValueError: If the matrix is not square.
+    """
+    _check_square_for_symmetry(view.nrows(), view.ncols())
+    var exact = atol == 0 and rtol == 0
+    for i in range(view.nrows()):
+        for j in range(i + 1, view.ncols()):
+            var a = view[i, j]
+            var b = view[j, i]
+            if a == b:
+                continue
+            if exact:
+                return False
+            var fa = Float64(a)
+            var fb = Float64(b)
+            # Written as `not (<=)` so that a NaN, for which `<=` is false,
+            # fails the test rather than passing it.
+            if not (abs(fa - fb) <= atol + rtol * abs(fb)):
+                return False
+    return True
+
+
+def issymmetric[
+    d: DType, origin: Origin, //
+](
+    view: MatrixView[Complex[d], origin],
+    *,
+    atol: Float64 = 0,
+    rtol: Float64 = 0,
+) raises -> Bool:
+    """Returns whether a square complex matrix equals its plain transpose.
+
+    This is symmetry, `a[i, j] == a[j, i]`, not Hermitian symmetry, which
+    compares with the conjugate. The tolerances are as in the floating-point
+    overload, applied to magnitudes:
+    `|a[i, j] - a[j, i]| <= atol + rtol * |a[j, i]|`.
+
+    Parameters:
+        d: The component dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The square matrix or view to test.
+        atol: The absolute tolerance. Defaults to 0.
+        rtol: The relative tolerance. Defaults to 0.
+
+    Returns:
+        True if the matrix is symmetric within the tolerances.
+
+    Raises:
+        ValueError: If the matrix is not square.
+    """
+    _check_square_for_symmetry(view.nrows(), view.ncols())
+    var exact = atol == 0 and rtol == 0
+    for i in range(view.nrows()):
+        for j in range(i + 1, view.ncols()):
+            ref a = view[i, j]
+            ref b = view[j, i]
+            if a == b:
+                continue
+            if exact:
+                return False
+            var gap = Float64((a - b).norm())
+            if not (gap <= atol + rtol * Float64(b.norm())):
+                return False
+    return True
+
+
+def issymmetric[
+    T: Numeric & Comparable, origin: Origin, //
+](view: MatrixView[T, origin]) raises -> Bool:
+    """Returns whether a square matrix of exact numbers equals its transpose.
+
+    `BInt`, `Decimal` and `Dec128` carry no rounding error, so the test is
+    always exact and takes no tolerance.
+
+    Parameters:
+        T: The type of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The square matrix or view to test.
+
+    Returns:
+        True if every `a[i, j]` equals `a[j, i]`.
+
+    Raises:
+        ValueError: If the matrix is not square.
+    """
+    _check_square_for_symmetry(view.nrows(), view.ncols())
+    for i in range(view.nrows()):
+        for j in range(i + 1, view.ncols()):
+            if view[i, j] != view[j, i]:
+                return False
+    return True
 
 
 # ===---------------------------------------------------------------------- ===#

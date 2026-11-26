@@ -157,7 +157,7 @@ Mojo 1.0.0 (released 2026-08-11) landed a large set of breaking changes. See the
 ## Phase 5 — NuMojo Matrix Consolidation
 
 > **Status: 🚧 In progress — 5.1 through 5.5, the gated half of 5.6,
-> 5.8 and 5.9 done**
+> and 5.7 through 5.9 done; 5.7's `eig` belongs to Phase 6**
 >
 > NuMojo dropped its `Matrix` type (`numojo/core/matrix/`), and it lives here
 > from now on. Its API is the checklist for this phase — not because Linamo
@@ -462,8 +462,8 @@ not take them up.
 
 | Item                                    | Module                 | Status |
 | --------------------------------------- | ---------------------- | ------ |
-| `issymmetric`                           | `routines/linalg.mojo` | □      |
-| `solve_lu` (explicit LU-based solve)    | `routines/linalg.mojo` | □      |
+| `issymmetric`                           | `routines/linalg.mojo` | ✓      |
+| `solve_lu` (explicit LU-based solve)    | `routines/linalg.mojo` | ✓      |
 | `eig` (ported from NuMojo — Phase 6)    | `routines/linalg.mojo` | □      |
 | `lu`/`det`/`solve`/`inv` over `Numeric` | `routines/linalg.mojo` | ✓      |
 

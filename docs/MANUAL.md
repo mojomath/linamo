@@ -1340,9 +1340,11 @@ side and returns owning matrices.
 | `cholesky(a)`        | `Matrix` (lower `L`) | symmetric positive-definite input        |
 | `qr(a)`              | `(Q, R)`             | Householder reflections, `m >= n`        |
 | `solve(A, b)`        | `Matrix`             | via LU; `b` may have several columns     |
+| `solve_lu(f, b)`     | `Matrix`             | `f = lu(A)`, factored once; see below    |
 | `lstsq(A, b)`        | `Matrix`             | via QR; overdetermined systems, `m >= n` |
 | `svd(a)`             | `(U, S, Vh)`         | one-sided Jacobi; `S` is a `List`        |
 | `norm(a, ord)`       | `Scalar[d]`          | Frobenius by default; see below          |
+| `issymmetric(a)`     | `Bool`               | exact, or with `atol=` / `rtol=`         |
 
 ```mojo
 var A = la.matrix[Float64](
@@ -1419,11 +1421,30 @@ ref Vh = thin[2]  # 2 x 2
 print(U @ la.diag(thin[1].copy()) @ Vh)  # A again, to rounding
 ```
 
-`trace`, `det`, `lu`, `solve`, `inv` and `matrix_power` all carry a second
-overload for the arbitrary-precision element types; `cholesky`, `qr`, `lstsq`
-and `svd` do not, since they need a square root. `norm` does: its sums are exact
-over `BInt`, `Decimal` and `Dec128`, and `"fro"` takes `Decimal`'s square root,
-though not `BInt`'s, which truncates. See
+`solve(A, b)` factors A on every call. To solve for many right-hand sides,
+factor once with `lu` and pass its result to `solve_lu` as it comes; each solve
+then costs two triangular passes rather than a new elimination:
+
+```mojo
+var f = la.lu(A)
+var x1 = la.solve_lu(f, b)
+var x2 = la.solve_lu(f, b * 2.0)
+```
+
+`issymmetric` follows SciPy's `scipy.linalg.issymmetric`. The test is exact
+unless `atol` or `rtol` is given, in which case a pair passes when
+`|a[i, j] - a[j, i]| <= atol + rtol * |a[j, i]|`. A non-square matrix raises.
+Rounding can leave a product that is symmetric on paper, such as `M @ S @
+la.transpose(M)` with `S` symmetric, a few ulps short of it, which is what the
+tolerances are for. A complex matrix is compared with its plain transpose,
+not the conjugate one.
+
+`trace`, `det`, `lu`, `solve`, `solve_lu`, `inv` and `matrix_power` all carry
+a second overload for the arbitrary-precision element types; `cholesky`, `qr`,
+`lstsq` and `svd` do not, since they need a square root. `norm` does: its sums
+are exact over `BInt`, `Decimal` and `Dec128`, and `"fro"` takes `Decimal`'s square root,
+though not `BInt`'s, which truncates. `issymmetric` does too, and over these
+types it is always exact. See
 [Arbitrary-precision elements](#arbitrary-precision-elements) for what division
 means there.
 
@@ -2123,9 +2144,8 @@ are:
 
 - **Element-wise mathematics**: the trigonometric and hyperbolic functions,
   `round`, and the infinity predicates `isposinf` / `isneginf`.
-- **Linear algebra**: `issymmetric`, an LU-based `solve_lu`, eigenvalues, and
-  the routines built on `svd`: the 2-norm and nuclear norm, `cond`, `rank` and
-  `pinv`.
+- **Linear algebra**: eigenvalues, and the routines built on `svd`: the 2-norm
+  and nuclear norm, `cond`, `rank` and `pinv`.
 
 Each of these only *adds* a signature, so none of them will change anything
 written against this version.

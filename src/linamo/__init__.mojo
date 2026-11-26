@@ -115,6 +115,8 @@ from linamo.routines.linalg import (
     lstsq,
     svd,
     norm,
+    solve_lu,
+    issymmetric,
 )
 from linamo.routines.functional import apply_along_axis, fold
 from linamo.routines.logic import (

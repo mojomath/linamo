@@ -1,11 +1,19 @@
 """
 Numpy-powered integration tests for Phase 3 — Solvers & Inverse.
 
-Tests det, solve, inv, lstsq against numpy.linalg as ground truth.
+Tests det, solve, solve_lu, inv, lstsq against numpy.linalg as ground truth.
 """
 
 import std.testing as testing
-from linamo.routines.linalg import det, solve, inv, lstsq, transpose
+from linamo.routines.linalg import (
+    det,
+    inv,
+    lstsq,
+    lu,
+    solve,
+    solve_lu,
+    transpose,
+)
 from linamo.routines.math import matmul
 from linamo.routines.numpy_interop import from_numpy, to_numpy
 from linamo.utils.test_utils import assert_matrices_close
@@ -134,6 +142,23 @@ def test_solve_multiple_rhs_random() raises:
     _test_solve(np, 4, 3)
     _test_solve(np, 6, 5)
     _test_solve(np, 8, 2)
+
+
+def test_solve_lu_random() raises:
+    """One factorisation, several right-hand sides, each vs numpy."""
+    var np = Python.import_module("numpy")
+    np.random.seed(11)
+    for n in [3, 8, 17]:
+        var a_np = _make_invertible(np, n)
+        var f = lu(from_numpy(a_np))
+        for k in [1, 4]:
+            var b_np = np.random.rand(n, k)
+            assert_matrices_close(
+                solve_lu(f, from_numpy(b_np)),
+                from_numpy(np.linalg.solve(a_np, b_np)),
+                msg=String("solve_lu ", n, "x", n, " with ", k, " rhs"),
+                atol=1e-8,
+            )
 
 
 def test_solve_reconstruction_random() raises:

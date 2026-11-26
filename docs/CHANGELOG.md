@@ -10,6 +10,8 @@ This is a list of changes for the Linamo package.
 1. **`norm`**: the Frobenius (`"fro"`, the default), `"1"`, `"-1"`, `"inf"` and `"-inf"` matrix norms, over every element type. A complex matrix has a real norm. The 2-norm and the nuclear norm need SVD and raise for now.
 1. **`randn`**: a matrix of normally distributed random values, standard normal by default, with optional `mean` and `stddev` of any scalar type. `seed` pins it as it pins `rand`.
 1. **`svd`**: the singular value decomposition by one-sided Jacobi, over floating-point and complex elements. It returns `(U, S, Vh)` as `numpy.linalg.svd` does, with `S` a descending `List` of real values. `full_matrices` is keyword-only and defaults to `True`.
+1. **`solve_lu`**: solves Ax = b from `lu(A)`, passed as it comes, so one factorisation serves many right-hand sides.
+1. **`issymmetric`**: as SciPy's, exact by default or within `atol` / `rtol`. A complex matrix is compared with its plain transpose.
 
 ### 🛠 Changed
 
