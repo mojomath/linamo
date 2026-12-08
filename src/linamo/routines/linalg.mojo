@@ -2,7 +2,8 @@
 Defines linear algebra routines for matrices.
 """
 
-from std.math import sqrt
+from std.math import isfinite, sqrt
+from std.utils.numerics import FPUtils
 
 from decimo import BigInt, Numeric, Rootable
 
@@ -1666,6 +1667,720 @@ def lstsq[
         ncols=k,
         row_stride=k,
         col_stride=1,
+    )
+
+
+# ===---------------------------------------------------------------------- ===#
+# Singular value decomposition
+# ===---------------------------------------------------------------------- ===#
+# One-sided Jacobi, or Hestenes' method: rotate pairs of columns of a working
+# copy W of A until every pair is orthogonal, accumulating the rotations in V.
+# Then A V = W has orthogonal columns, so the singular values are the column
+# norms and the left singular vectors are the normalised columns.
+#
+#   Hestenes, M. R. (1958), "Inversion of matrices by biorthogonalization and
+#   related results", J. SIAM 6(1), 51-90, doi:10.1137/0106005. The method's
+#   origin; the full text was not available, so it is cited for the idea only.
+#   Demmel, J. and Veselic, K. (1992), "Jacobi's method is more accurate than
+#   QR", SIAM J. Matrix Anal. Appl. 13(4), 1204-1245, Algorithm 4.1
+#   (right-handed Jacobi for the singular value problem). Read in full text.
+#   Golub, G. H. and Van Loan, C. F., "Matrix Computations", 4th ed., Sec. 8.6
+#   (Computing the SVD). Cited from the table of contents only; the subsection
+#   and algorithm number were not verified.
+#   LAPACK `dgesvj` (Drmac and Veselic), the source of the tolerance, the
+#   sweep limit and the rotation's `theta`, `t`, `cs`, `sn` as coded. Read in
+#   the netlib 3.12 source.
+#
+# Why this method here. It is short, it needs no bidiagonalisation, and
+# Demmel and Veselic (Sec. 4) prove it computes the singular values to high
+# *relative* accuracy, which a bidiagonalising method does not promise. It is
+# slower than Golub-Kahan-Reinsch by a modest constant, which is the right
+# trade for the small and medium matrices Linamo targets.
+#
+# Layout. The working copy and V are column-major lists, because every step
+# of the method walks down two columns. The public routine converts to the
+# row-major `Matrix` the other decompositions return.
+#
+# A wide matrix (m < n) is factored through its conjugate transpose: if
+# A^H = U2 S V2^H then A = V2 S U2^H. So the core only ever sees a matrix with
+# at least as many rows as columns, and the two cases differ in how the
+# result is unpacked, not in any arithmetic.
+#
+# The complex core keeps real and imaginary parts in separate lists. The
+# rotation is the real one after multiplying column q by the conjugate of the
+# phase of gamma = w_p^H w_q, which makes that inner product real and positive;
+# the same scaling goes on V, so V stays unitary. This is the standard way to
+# carry the real method to complex data, but no source for it was checked:
+# it is verified here by the tests (reconstruction and unitarity) only.
+
+comptime _SVD_MAX_SWEEPS = 30
+"""The most sweeps over all column pairs before `svd` gives up.
+
+LAPACK's `dgesvj` allows 30 and reports non-convergence beyond it (netlib
+3.12, `dgesvj.f`, `PARAMETER (NSWEEP = 30)`). Cyclic Jacobi converges
+quadratically in the end and typically needs 5 to 10 sweeps (Demmel and
+Veselic 1992 report "a little over 5" for their example in Sec. 5), so 30 is
+a safety net that a healthy matrix does not touch.
+"""
+
+
+def _svd_tol[dtype: DType](rows: Int) -> Scalar[dtype]:
+    """Returns the orthogonality threshold for a matrix of `rows` rows.
+
+    This is `sqrt(rows) * eps`, where `eps` is the unit roundoff `2^-(p+1)` for
+    a `p`-bit significand, which is `dlamch('E')`. It is LAPACK's default
+    `dgesvj` threshold, `TOL = CTOL * EPS` with `CTOL = sqrt(M)` (netlib 3.12,
+    `dgesvj.f`). The factor `sqrt(rows)` is there because the inner product of
+    two columns accumulates `rows` rounding errors, so the cosine of the angle
+    between them cannot be resolved below about that. Demmel and Veselic
+    (1992, Alg. 4.1) leave `tol` to the user and suggest machine precision.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        rows: The number of rows of the working matrix.
+
+    Returns:
+        The threshold on `|w_p^H w_q| / (|w_p| |w_q|)`.
+    """
+    comptime unit_roundoff = Scalar[dtype](1) / Scalar[dtype](
+        1 << (FPUtils[dtype].mantissa_width() + 1)
+    )
+    return sqrt(Scalar[dtype](rows)) * unit_roundoff
+
+
+@always_inline
+def _jacobi_cs[
+    dtype: DType
+](alpha: Scalar[dtype], beta: Scalar[dtype], gamma: Scalar[dtype]) -> Tuple[
+    Scalar[dtype], Scalar[dtype]
+]:
+    """Returns `(cs, sn)`, the rotation that orthogonalises two columns.
+
+    With `alpha = |w_p|^2`, `beta = |w_q|^2` and `gamma = w_p . w_q` (real, and
+    non-zero), the new columns `cs*w_p - sn*w_q` and `sn*w_p + cs*w_q` have
+    inner product `cs*sn*(alpha - beta) + (cs^2 - sn^2)*gamma`. Setting that to
+    zero gives `t^2 + 2*zeta*t - 1 = 0` for `t = sn/cs` and
+    `zeta = (beta - alpha) / (2*gamma)`, and the root of smaller magnitude,
+    `t = sign(zeta) / (|zeta| + sqrt(1 + zeta^2))`, is the one with
+    `|angle| <= pi/4`. This is `dgesvj`'s `theta`, `t`, `cs`, `sn` up to the
+    sign convention, and Demmel and Veselic 1992, Alg. 4.1.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        alpha: The squared norm of column p.
+        beta: The squared norm of column q.
+        gamma: The inner product of the two columns.
+
+    Returns:
+        The cosine and sine of the rotation.
+    """
+    var zeta = (beta - alpha) / (2 * gamma)
+    var sign = Scalar[dtype](1)
+    if zeta < 0:
+        sign = -1
+    var t = sign / (abs(zeta) + sqrt(1 + zeta * zeta))
+    var cs = 1 / sqrt(1 + t * t)
+    return (cs, t * cs)
+
+
+def _descending_order[dtype: DType](values: List[Scalar[dtype]]) -> List[Int]:
+    """Returns the indices that sort `values` into descending order.
+
+    An insertion sort, which is stable and costs `O(n^2)` against the
+    `O(n^3)` of the sweeps. Ties keep their original order.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        values: The values to order.
+
+    Returns:
+        A permutation `p` with `values[p[0]] >= values[p[1]] >= ...`.
+    """
+    var order = List[Int](length=len(values), fill=0)
+    for i in range(len(values)):
+        var j = i
+        while j > 0 and values[order[j - 1]] < values[i]:
+            order[j] = order[j - 1]
+            j -= 1
+        order[j] = i
+    return order^
+
+
+def _finite_or_raise[dtype: DType](x: Scalar[dtype]) raises:
+    """Raises if `x` is NaN or infinite.
+
+    Parameters:
+        dtype: The dtype of the element.
+
+    Args:
+        x: The element to check.
+
+    Raises:
+        ValueError: If `x` is not finite.
+    """
+    if not Bool(isfinite(x)):
+        raise ValueError(
+            function="svd()",
+            message="Matrix contains NaN or infinity.",
+        )
+
+
+def _complete_real[
+    dtype: DType
+](mut u: List[Scalar[dtype]], rows: Int, known: Int, total: Int):
+    """Fills columns `known` to `total - 1` of `u` to extend an orthonormal set.
+
+    `u` is column-major `rows x total`, and its first `known` columns are
+    orthonormal. For each missing column the standard basis vector `e_i` whose
+    row of `u` has the least squared norm is orthogonalised against the
+    columns so far, twice, and normalised. The squared norms of the rows sum
+    to the number of known columns `c < rows`, so the least is at most `c /
+    rows` and the residual of that `e_i` has norm at least
+    `sqrt((rows - c) / rows) >= 1 / sqrt(rows)`: it cannot cancel away. The
+    second pass is the usual reorthogonalisation that keeps the result
+    orthogonal to working precision. Both are assumptions of this routine, not
+    taken from a source.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        u: The column-major buffer to extend in place.
+        rows: The number of rows.
+        known: The number of leading columns already set.
+        total: The number of columns wanted.
+    """
+    var rown = List[Scalar[dtype]](length=rows, fill=0)
+    for j in range(known):
+        for i in range(rows):
+            rown[i] += u[j * rows + i] * u[j * rows + i]
+    for c in range(known, total):
+        var best = 0
+        for i in range(1, rows):
+            if rown[i] < rown[best]:
+                best = i
+        for i in range(rows):
+            u[c * rows + i] = 0
+        u[c * rows + best] = 1
+        for _pass in range(2):
+            for j in range(c):
+                var dot = Scalar[dtype](0)
+                for i in range(rows):
+                    dot += u[j * rows + i] * u[c * rows + i]
+                for i in range(rows):
+                    u[c * rows + i] -= dot * u[j * rows + i]
+        var nrm = Scalar[dtype](0)
+        for i in range(rows):
+            nrm += u[c * rows + i] * u[c * rows + i]
+        nrm = sqrt(nrm)
+        for i in range(rows):
+            u[c * rows + i] /= nrm
+            rown[i] += u[c * rows + i] * u[c * rows + i]
+
+
+def _svd_real_core[
+    dtype: DType
+](mut w: List[Scalar[dtype]], rows: Int, cols: Int, full: Bool) raises -> Tuple[
+    List[Scalar[dtype]], List[Scalar[dtype]], List[Scalar[dtype]]
+]:
+    """Runs one-sided Jacobi on the column-major `rows x cols` matrix `w`.
+
+    Requires `rows >= cols`. `w` is overwritten.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        w: The working matrix, column-major.
+        rows: The number of rows, at least `cols`.
+        cols: The number of columns.
+        full: Whether `U` is `rows x rows` rather than `rows x cols`.
+
+    Returns:
+        The triple `(U, S, V)`: `U` is column-major `rows x ucols`, `S`
+        holds `cols` descending singular values, and `V` is column-major
+        `cols x cols`, so that `A = U[:, :cols] diag(S) V^T`.
+
+    Raises:
+        ValueError: If the input is not finite, or if the sweeps do not
+            converge.
+    """
+    for i in range(rows * cols):
+        _finite_or_raise(w[i])
+
+    var v = List[Scalar[dtype]](length=cols * cols, fill=0)
+    for i in range(cols):
+        v[i * cols + i] = 1
+
+    var tol = _svd_tol[dtype](rows)
+    var converged = False
+    for _sweep in range(_SVD_MAX_SWEEPS):
+        var rotated = False
+        for p in range(cols - 1):
+            for q in range(p + 1, cols):
+                var alpha = Scalar[dtype](0)
+                var beta = Scalar[dtype](0)
+                var gamma = Scalar[dtype](0)
+                for i in range(rows):
+                    var x = w[p * rows + i]
+                    var y = w[q * rows + i]
+                    alpha += x * x
+                    beta += y * y
+                    gamma += x * y
+                # Demmel and Veselic 1992, Alg. 4.1: the pair is orthogonal
+                # when |gamma| / sqrt(alpha * beta) <= tol. The two roots are
+                # taken apart so that the product cannot overflow, and a zero
+                # column passes (0 <= 0) instead of dividing by zero.
+                if abs(gamma) <= tol * sqrt(alpha) * sqrt(beta):
+                    continue
+                rotated = True
+                var rot = _jacobi_cs(alpha, beta, gamma)
+                var cs = rot[0]
+                var sn = rot[1]
+                for i in range(rows):
+                    var x = w[p * rows + i]
+                    var y = w[q * rows + i]
+                    w[p * rows + i] = cs * x - sn * y
+                    w[q * rows + i] = sn * x + cs * y
+                for i in range(cols):
+                    var x = v[p * cols + i]
+                    var y = v[q * cols + i]
+                    v[p * cols + i] = cs * x - sn * y
+                    v[q * cols + i] = sn * x + cs * y
+        if not rotated:
+            converged = True
+            break
+    if not converged:
+        raise ValueError(
+            function="svd()",
+            message="Jacobi iteration did not converge in "
+            + String(_SVD_MAX_SWEEPS)
+            + " sweeps.",
+        )
+
+    # The singular values are the column norms, which are now orthogonal.
+    var norms = List[Scalar[dtype]](length=cols, fill=0)
+    for j in range(cols):
+        var s = Scalar[dtype](0)
+        for i in range(rows):
+            s += w[j * rows + i] * w[j * rows + i]
+        norms[j] = sqrt(s)
+    var order = _descending_order(norms)
+
+    var ucols = rows if full else cols
+    var u = List[Scalar[dtype]](length=rows * ucols, fill=0)
+    var sv = List[Scalar[dtype]](length=cols, fill=0)
+    var vs = List[Scalar[dtype]](length=cols * cols, fill=0)
+    var known = 0
+    for k in range(cols):
+        var j = order[k]
+        sv[k] = norms[j]
+        for i in range(cols):
+            vs[k * cols + i] = v[j * cols + i]
+        # A zero singular value has no left singular vector of its own, and
+        # zeros sort last, so the columns still unset are one tail.
+        if norms[j] > 0:
+            for i in range(rows):
+                u[k * rows + i] = w[j * rows + i] / norms[j]
+            known = k + 1
+    _complete_real(u, rows, known, ucols)
+    return (u^, sv^, vs^)
+
+
+def _complete_complex[
+    d: DType
+](
+    mut ur: List[Scalar[d]],
+    mut ui: List[Scalar[d]],
+    rows: Int,
+    known: Int,
+    total: Int,
+):
+    """Extends an orthonormal set of complex columns, as `_complete_real`.
+
+    The real and imaginary parts are in `ur` and `ui`, column-major. The
+    inner product conjugates the first factor, and the argument for the
+    choice of `e_i` and for the second pass is the real one verbatim.
+
+    Parameters:
+        d: The component dtype.
+
+    Args:
+        ur: The real parts, extended in place.
+        ui: The imaginary parts, extended in place.
+        rows: The number of rows.
+        known: The number of leading columns already set.
+        total: The number of columns wanted.
+    """
+    var rown = List[Scalar[d]](length=rows, fill=0)
+    for j in range(known):
+        for i in range(rows):
+            var k = j * rows + i
+            rown[i] += ur[k] * ur[k] + ui[k] * ui[k]
+    for c in range(known, total):
+        var best = 0
+        for i in range(1, rows):
+            if rown[i] < rown[best]:
+                best = i
+        for i in range(rows):
+            ur[c * rows + i] = 0
+            ui[c * rows + i] = 0
+        ur[c * rows + best] = 1
+        for _pass in range(2):
+            for j in range(c):
+                # dot = u_j^H u_c
+                var dr = Scalar[d](0)
+                var di = Scalar[d](0)
+                for i in range(rows):
+                    var a = j * rows + i
+                    var b = c * rows + i
+                    dr += ur[a] * ur[b] + ui[a] * ui[b]
+                    di += ur[a] * ui[b] - ui[a] * ur[b]
+                for i in range(rows):
+                    var a = j * rows + i
+                    var b = c * rows + i
+                    ur[b] -= dr * ur[a] - di * ui[a]
+                    ui[b] -= dr * ui[a] + di * ur[a]
+        var nrm = Scalar[d](0)
+        for i in range(rows):
+            var b = c * rows + i
+            nrm += ur[b] * ur[b] + ui[b] * ui[b]
+        nrm = sqrt(nrm)
+        for i in range(rows):
+            var b = c * rows + i
+            ur[b] /= nrm
+            ui[b] /= nrm
+            rown[i] += ur[b] * ur[b] + ui[b] * ui[b]
+
+
+def _svd_complex_core[
+    d: DType
+](
+    mut wr: List[Scalar[d]],
+    mut wi: List[Scalar[d]],
+    rows: Int,
+    cols: Int,
+    full: Bool,
+) raises -> Tuple[
+    List[Scalar[d]],
+    List[Scalar[d]],
+    List[Scalar[d]],
+    List[Scalar[d]],
+    List[Scalar[d]],
+]:
+    """Runs one-sided Jacobi on a complex column-major `rows x cols` matrix.
+
+    The complex twin of `_svd_real_core`, with the real and imaginary parts
+    of `w` in `wr` and `wi`. Requires `rows >= cols`. Both are overwritten.
+
+    Parameters:
+        d: The component dtype.
+
+    Args:
+        wr: The real parts of the working matrix.
+        wi: The imaginary parts of the working matrix.
+        rows: The number of rows, at least `cols`.
+        cols: The number of columns.
+        full: Whether `U` is `rows x rows` rather than `rows x cols`.
+
+    Returns:
+        The tuple `(Ur, Ui, S, Vr, Vi)`: the real and imaginary parts of the
+        column-major `U` (`rows x ucols`), the real descending singular
+        values, and the parts of the column-major `V` (`cols x cols`), so
+        that `A = U[:, :cols] diag(S) V^H`.
+
+    Raises:
+        ValueError: If the input is not finite, or if the sweeps do not
+            converge.
+    """
+    for i in range(rows * cols):
+        _finite_or_raise(wr[i])
+        _finite_or_raise(wi[i])
+
+    var vr = List[Scalar[d]](length=cols * cols, fill=0)
+    var vi = List[Scalar[d]](length=cols * cols, fill=0)
+    for i in range(cols):
+        vr[i * cols + i] = 1
+
+    var tol = _svd_tol[d](rows)
+    var converged = False
+    for _sweep in range(_SVD_MAX_SWEEPS):
+        var rotated = False
+        for p in range(cols - 1):
+            for q in range(p + 1, cols):
+                var alpha = Scalar[d](0)
+                var beta = Scalar[d](0)
+                var gr = Scalar[d](0)
+                var gi = Scalar[d](0)
+                for i in range(rows):
+                    var a = p * rows + i
+                    var b = q * rows + i
+                    alpha += wr[a] * wr[a] + wi[a] * wi[a]
+                    beta += wr[b] * wr[b] + wi[b] * wi[b]
+                    # gamma = w_p^H w_q
+                    gr += wr[a] * wr[b] + wi[a] * wi[b]
+                    gi += wr[a] * wi[b] - wi[a] * wr[b]
+                var gabs = sqrt(gr * gr + gi * gi)
+                # Same test as the real core, on |gamma|.
+                if gabs <= tol * sqrt(alpha) * sqrt(beta):
+                    continue
+                rotated = True
+                # u = gamma / |gamma|. Scaling column q by conj(u) makes the
+                # inner product |gamma|, and the rotation is the real one.
+                var ur = gr / gabs
+                var ui = gi / gabs
+                var rot = _jacobi_cs(alpha, beta, gabs)
+                var cs = rot[0]
+                var sn = rot[1]
+                for i in range(rows):
+                    var a = p * rows + i
+                    var b = q * rows + i
+                    var yr = ur * wr[b] + ui * wi[b]
+                    var yi = ur * wi[b] - ui * wr[b]
+                    var xr = wr[a]
+                    var xi = wi[a]
+                    wr[a] = cs * xr - sn * yr
+                    wi[a] = cs * xi - sn * yi
+                    wr[b] = sn * xr + cs * yr
+                    wi[b] = sn * xi + cs * yi
+                for i in range(cols):
+                    var a = p * cols + i
+                    var b = q * cols + i
+                    var yr = ur * vr[b] + ui * vi[b]
+                    var yi = ur * vi[b] - ui * vr[b]
+                    var xr = vr[a]
+                    var xi = vi[a]
+                    vr[a] = cs * xr - sn * yr
+                    vi[a] = cs * xi - sn * yi
+                    vr[b] = sn * xr + cs * yr
+                    vi[b] = sn * xi + cs * yi
+        if not rotated:
+            converged = True
+            break
+    if not converged:
+        raise ValueError(
+            function="svd()",
+            message="Jacobi iteration did not converge in "
+            + String(_SVD_MAX_SWEEPS)
+            + " sweeps.",
+        )
+
+    var norms = List[Scalar[d]](length=cols, fill=0)
+    for j in range(cols):
+        var s = Scalar[d](0)
+        for i in range(rows):
+            var k = j * rows + i
+            s += wr[k] * wr[k] + wi[k] * wi[k]
+        norms[j] = sqrt(s)
+    var order = _descending_order(norms)
+
+    var ucols = rows if full else cols
+    var ur_out = List[Scalar[d]](length=rows * ucols, fill=0)
+    var ui_out = List[Scalar[d]](length=rows * ucols, fill=0)
+    var sv = List[Scalar[d]](length=cols, fill=0)
+    var vr_out = List[Scalar[d]](length=cols * cols, fill=0)
+    var vi_out = List[Scalar[d]](length=cols * cols, fill=0)
+    var known = 0
+    for k in range(cols):
+        var j = order[k]
+        sv[k] = norms[j]
+        for i in range(cols):
+            vr_out[k * cols + i] = vr[j * cols + i]
+            vi_out[k * cols + i] = vi[j * cols + i]
+        if norms[j] > 0:
+            for i in range(rows):
+                ur_out[k * rows + i] = wr[j * rows + i] / norms[j]
+                ui_out[k * rows + i] = wi[j * rows + i] / norms[j]
+            known = k + 1
+    _complete_complex(ur_out, ui_out, rows, known, ucols)
+    return (ur_out^, ui_out^, sv^, vr_out^, vi_out^)
+
+
+def svd[
+    dtype: DType, origin: Origin, //
+](
+    view: MatrixView[Scalar[dtype], origin], *, full_matrices: Bool = True
+) raises -> Tuple[
+    Matrix[Scalar[dtype]], List[Scalar[dtype]], Matrix[Scalar[dtype]]
+]:
+    """Computes the singular value decomposition: A = U diag(S) Vh.
+
+    The result follows `numpy.linalg.svd`. The singular values `S` are
+    non-negative and in descending order. `U` and `Vh` have orthonormal
+    columns and rows. With `k = min(m, n)`, an `m x n` matrix gives:
+
+    - `full_matrices=True` (the default): `U` is `m x m`, `Vh` is `n x n`.
+    - `full_matrices=False`: `U` is `m x k` and `Vh` is `k x n`.
+
+    The singular vectors are unique only up to a sign (or, for repeated
+    singular values, a rotation), so compare `S` or the reconstruction with
+    other libraries, not `U` and `Vh`. Where `A` has fewer than `k` non-zero
+    singular values, or `full_matrices` asks for more columns than `k`, the
+    vectors that `A` does not determine are filled in so that `U` stays
+    orthonormal.
+
+    `S` is a list, as `diag`'s result is; `diag(S)` builds the matrix.
+
+    The method is one-sided Jacobi (Hestenes), which computes the singular
+    values to high relative accuracy (Demmel and Veselic 1992). Its cost is
+    a few sweeps of `O(m n^2)`, so it suits small and medium matrices. It is
+    done when every pair of columns has a cosine below `sqrt(m) * eps`; if
+    that takes more than 30 sweeps it raises, as NumPy does.
+
+    The element type must be floating-point: the method takes square roots,
+    and an integer matrix would be truncated. Integer dtypes are refused at
+    compile time; convert first, e.g. `m.astype[DType.float64]()`.
+
+    Parameters:
+        dtype: The data type of the matrix elements. Must be floating-point.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to decompose.
+        full_matrices: Whether `U` and `Vh` are square.
+
+    Returns:
+        The triple `(U, S, Vh)`: `U` and `Vh` are new row-major matrices
+        and `S` the `k` singular values.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if the
+            iteration does not converge.
+    """
+    comptime assert dtype.is_floating_point(), (
+        "svd needs a floating-point element type: it takes square roots, and"
+        " an integer matrix would be truncated. Convert first, e.g."
+        " `m.astype[DType.float64]()`."
+    )
+    var m = view.nrows()
+    var n = view.ncols()
+
+    # Factor the tall orientation: A itself if m >= n, else A^T (real).
+    var tall = m >= n
+    var rows = m if tall else n
+    var cols = n if tall else m
+    var w = List[Scalar[dtype]](length=rows * cols, fill=0)
+    for j in range(cols):
+        for i in range(rows):
+            w[j * rows + i] = view[i, j] if tall else view[j, i]
+    var ucols = rows if full_matrices else cols
+    var res = _svd_real_core[dtype](w, rows, cols, full_matrices)
+    ref ubuf = res[0]
+    ref vbuf = res[2]
+
+    # tall: U = ubuf (m x ucols), Vh = vbuf^T (n x n).
+    # wide: U = vbuf (m x m), Vh = ubuf^T (ucols x n).
+    var ur = m
+    var uc = ucols if tall else m
+    var vr = n if tall else ucols
+    var vc = n
+    var u_data = List[Scalar[dtype]](length=ur * uc, fill=0)
+    var vh_data = List[Scalar[dtype]](length=vr * vc, fill=0)
+    for i in range(ur):
+        for j in range(uc):
+            u_data[i * uc + j] = ubuf[j * m + i] if tall else vbuf[j * m + i]
+    for i in range(vr):
+        for j in range(vc):
+            vh_data[i * vc + j] = vbuf[i * n + j] if tall else ubuf[i * n + j]
+    return (
+        Matrix[Scalar[dtype]](
+            buffer=u_data^, nrows=ur, ncols=uc, row_stride=uc, col_stride=1
+        ),
+        res[1].copy(),
+        Matrix[Scalar[dtype]](
+            buffer=vh_data^, nrows=vr, ncols=vc, row_stride=vc, col_stride=1
+        ),
+    )
+
+
+def svd[
+    d: DType, origin: Origin, //
+](
+    view: MatrixView[Complex[d], origin], *, full_matrices: Bool = True
+) raises -> Tuple[Matrix[Complex[d]], List[Scalar[d]], Matrix[Complex[d]]]:
+    """Computes the singular value decomposition of a complex matrix.
+
+    As the real overload, with `Vh` the conjugate transpose of `V`: `U` and
+    `Vh` are unitary (`conj_transpose(U) @ U` is the identity, and so for
+    `Vh`) and `A = U diag(S) Vh`. The singular values are real, as is `S`.
+
+    Parameters:
+        d: The component dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to decompose.
+        full_matrices: Whether `U` and `Vh` are square.
+
+    Returns:
+        The triple `(U, S, Vh)`.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if the
+            iteration does not converge.
+    """
+    var m = view.nrows()
+    var n = view.ncols()
+
+    # Factor the tall orientation: A itself if m >= n, else A^H.
+    var tall = m >= n
+    var rows = m if tall else n
+    var cols = n if tall else m
+    var wr = List[Scalar[d]](length=rows * cols, fill=0)
+    var wi = List[Scalar[d]](length=rows * cols, fill=0)
+    for j in range(cols):
+        for i in range(rows):
+            if tall:
+                wr[j * rows + i] = view[i, j].re()
+                wi[j * rows + i] = view[i, j].im()
+            else:
+                wr[j * rows + i] = view[j, i].re()
+                wi[j * rows + i] = -view[j, i].im()
+    var ucols = rows if full_matrices else cols
+    var res = _svd_complex_core[d](wr, wi, rows, cols, full_matrices)
+    ref ubr = res[0]
+    ref ubi = res[1]
+    ref vbr = res[3]
+    ref vbi = res[4]
+
+    # tall: U = ub (m x ucols), Vh = conj(vb^T) (n x n).
+    # wide: U = vb (m x m), Vh = conj(ub^T) (ucols x n).
+    var nr = m
+    var nc = ucols if tall else m
+    var pr = n if tall else ucols
+    var pc = n
+    var u_data = List[Complex[d]](length=nr * nc, fill=Complex[d].zero())
+    var vh_data = List[Complex[d]](length=pr * pc, fill=Complex[d].zero())
+    for i in range(nr):
+        for j in range(nc):
+            if tall:
+                u_data[i * nc + j] = Complex[d](ubr[j * m + i], ubi[j * m + i])
+            else:
+                u_data[i * nc + j] = Complex[d](vbr[j * m + i], vbi[j * m + i])
+    for i in range(pr):
+        for j in range(pc):
+            if tall:
+                vh_data[i * pc + j] = Complex[d](
+                    vbr[i * n + j], -vbi[i * n + j]
+                )
+            else:
+                vh_data[i * pc + j] = Complex[d](
+                    ubr[i * n + j], -ubi[i * n + j]
+                )
+    return (
+        Matrix[Complex[d]](
+            buffer=u_data^, nrows=nr, ncols=nc, row_stride=nc, col_stride=1
+        ),
+        res[2].copy(),
+        Matrix[Complex[d]](
+            buffer=vh_data^, nrows=pr, ncols=pc, row_stride=pc, col_stride=1
+        ),
     )
 
 
