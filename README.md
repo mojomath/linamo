@@ -321,7 +321,7 @@ linamo
 │   │   ├── statistics.mojo      # sum, cumsum, mean, variance, stddev, cov, corrcoef
 │   │   ├── random.mojo          # rand, randn, seed
 │   │   ├── numpy_interop.mojo   # from_numpy, to_numpy
-│   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, inv, lstsq, norm
+│   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, inv, lstsq, svd, norm
 │   ├── traits/
 │   │   ├── matrix_like.mojo     # MatrixLike trait
 │   │   └── conjugable.mojo      # Conjugable trait, behind conj_transpose
