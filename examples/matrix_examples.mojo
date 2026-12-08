@@ -443,6 +443,14 @@ def linear_algebra() raises:
     var obs = la.matrix[Float64]([[2.1], [3.9], [6.2], [7.8]])
     print("lstsq(design, obs) - intercept and slope:\n", la.lstsq(design, obs))
 
+    # `svd` returns U, S and Vh as NumPy does. S is a List, descending.
+    var svd_result = la.svd(design, full_matrices=False)
+    print("svd(design) - singular values:", _join(svd_result[1]))
+    print(
+        "svd(design) - U diag(S) Vh, which is design again:\n",
+        svd_result[0] @ la.diag(svd_result[1].copy()) @ svd_result[2],
+    )
+
 
 # ===----------------------------------------------------------------------=== #
 # Small helpers, so the printing above stays readable
