@@ -1341,6 +1341,7 @@ side and returns owning matrices.
 | `qr(a)`              | `(Q, R)`             | Householder reflections, `m >= n`        |
 | `solve(A, b)`        | `Matrix`             | via LU; `b` may have several columns     |
 | `lstsq(A, b)`        | `Matrix`             | via QR; overdetermined systems, `m >= n` |
+| `svd(a)`             | `(U, S, Vh)`         | one-sided Jacobi; `S` is a `List`        |
 | `norm(a, ord)`       | `Scalar[d]`          | Frobenius by default; see below          |
 
 ```mojo
@@ -1393,9 +1394,34 @@ print(la.norm(M, "1"))    # 9.0, the largest column sum
 print(la.norm(M, "inf"))  # 15.0, the largest row sum
 ```
 
+`svd` follows `numpy.linalg.svd`: `A = U @ diag(S) @ Vh`, with the singular
+values `S` non-negative and in descending order. `S` comes back as a `List`,
+as the values `diag` extracts do, and `diag(S)` builds the matrix. By default
+`U` is `m x m` and `Vh` is `n x n`; pass `full_matrices=False` for `m x k` and
+`k x n` with `k = min(m, n)`, where the three factors multiply to `A`. The
+singular vectors are unique only up to a sign, so compare `S`, or the product,
+with another library, not `U` and `Vh`. A complex matrix has unitary `U` and
+`Vh` and a real `S`. The method is one-sided Jacobi, which is accurate for the
+small and medium matrices Linamo targets; it raises on a NaN or an infinity,
+and, as NumPy does, if the iteration does not converge. Integer dtypes are
+refused at compile time, as in the statistics routines.
+
+```mojo
+var A = la.matrix[Float64]([[3.0, 0.0], [0.0, -4.0], [0.0, 0.0]])
+var full = la.svd(A)
+ref S = full[1]  # a List: descending and non-negative
+print(S[0], S[1])  # 4.0 3.0
+print(full[0].nrows(), full[0].ncols())  # 3 3: U is square
+
+var thin = la.svd(A, full_matrices=False)
+ref U = thin[0]  # 3 x 2
+ref Vh = thin[2]  # 2 x 2
+print(U @ la.diag(thin[1].copy()) @ Vh)  # A again, to rounding
+```
+
 `trace`, `det`, `lu`, `solve`, `inv` and `matrix_power` all carry a second
-overload for the arbitrary-precision element types; `cholesky`, `qr` and
-`lstsq` do not, since they need a square root. `norm` does: its sums are exact
+overload for the arbitrary-precision element types; `cholesky`, `qr`, `lstsq`
+and `svd` do not, since they need a square root. `norm` does: its sums are exact
 over `BInt`, `Decimal` and `Dec128`, and `"fro"` takes `Decimal`'s square root,
 though not `BInt`'s, which truncates. See
 [Arbitrary-precision elements](#arbitrary-precision-elements) for what division
@@ -2098,7 +2124,8 @@ are:
 - **Element-wise mathematics**: the trigonometric and hyperbolic functions,
   `round`, and the infinity predicates `isposinf` / `isneginf`.
 - **Linear algebra**: `issymmetric`, an LU-based `solve_lu`, eigenvalues, and
-  the singular values behind the 2-norm, `cond`, `rank` and `pinv`.
+  the routines built on `svd`: the 2-norm and nuclear norm, `cond`, `rank` and
+  `pinv`.
 
 Each of these only *adds* a signature, so none of them will change anything
 written against this version.

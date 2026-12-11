@@ -9,6 +9,7 @@ This is a list of changes for the Linamo package.
 1. **Statistics:** `mean`, `variance` (`var` is a Mojo keyword and thus cannot be used), `stddev`, `cov` and `corrcoef`, over floating-point, `Decimal`, `Dec128` and complex elements. `cov` and `corrcoef` take the columns as the variables; pass `rowvar=True` for NumPy's layout. `ddof` is keyword-only.
 1. **`norm`**: the Frobenius (`"fro"`, the default), `"1"`, `"-1"`, `"inf"` and `"-inf"` matrix norms, over every element type. A complex matrix has a real norm. The 2-norm and the nuclear norm need SVD and raise for now.
 1. **`randn`**: a matrix of normally distributed random values, standard normal by default, with optional `mean` and `stddev` of any scalar type. `seed` pins it as it pins `rand`.
+1. **`svd`**: the singular value decomposition `A = U diag(S) Vh` by one-sided Jacobi, over floating-point and complex elements, returning `(U, S, Vh)` as `numpy.linalg.svd` does. `S` is a descending `List` of non-negative values, real even for a complex matrix. `full_matrices` is keyword-only and defaults to `True`; wide matrices are handled through the conjugate transpose. A NaN or an infinity, or a failure to converge, raises. Integer dtypes are refused at compile time.
 
 ### 🛠 Changed
 

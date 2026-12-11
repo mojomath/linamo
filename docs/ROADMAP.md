@@ -738,16 +738,26 @@ import is the test.
 
 ## Phase 6 — Eigenvalue Problems
 
-> **Status: □ Not started**
+> **Status: 🚧 `svd` landed; `eig` and `eigvals` remain**
 >
 > *stamojo dependency: important for PCA and diagnostics, not blocking for basic
 > regression.*
 
-| Item                                   | Module                 | stamojo use                         |
-| -------------------------------------- | ---------------------- | ----------------------------------- |
-| `eig()` — eigenvalues + eigenvectors   | `routines/linalg.mojo` | PCA, principal component regression |
-| `eigvals()` — eigenvalues only         | `routines/linalg.mojo` | Condition number, multicollinearity |
-| `svd()` — singular value decomposition | `routines/linalg.mojo` | Pseudo-inverse, rank, PCA           |
+| Item                                   | Module                 | stamojo use                         | Status |
+| -------------------------------------- | ---------------------- | ----------------------------------- | ------ |
+| `eig()` — eigenvalues + eigenvectors   | `routines/linalg.mojo` | PCA, principal component regression | □      |
+| `eigvals()` — eigenvalues only         | `routines/linalg.mojo` | Condition number, multicollinearity | □      |
+| `svd()` — singular value decomposition | `routines/linalg.mojo` | Pseudo-inverse, rank, PCA           | ✓      |
+
+`svd` is one-sided Jacobi (Hestenes 1958; Demmel and Veselić 1992, Alg. 4.1),
+returning `(U, S, Vh)` as NumPy does, with `S` a descending `List`. A pair of
+columns counts as orthogonal below `sqrt(m) * eps`, and the sweeps stop at 30
+(or raise), both LAPACK's `dgesvj` defaults. `full_matrices` is keyword-only
+and defaults to `True`. A wide matrix is factored through its conjugate
+transpose. Floating-point and complex elements are covered; integer dtypes are
+refused at compile time, and `Decimal`, `Dec128` and `BInt` have no overload,
+as for `qr`: the convergence test needs a machine epsilon that `Numeric` does
+not carry.
 
 ---
 
@@ -778,7 +788,7 @@ dtypes and `BInt` are refused at compile time.
 ## Phase 8 — Norms & Conditioning
 
 > **Status: 🚧 `norm` landed without the 2-norm and the nuclear norm, which
-> need `svd`; `cond`, `rank` and `pinv` remain**
+> now have `svd` to build on but still raise; `cond`, `rank` and `pinv` remain**
 >
 > *stamojo dependency: useful for diagnostics and numerical stability.*
 
