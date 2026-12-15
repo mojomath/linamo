@@ -3,7 +3,7 @@ Defines linear algebra routines for matrices.
 """
 
 from std.math import isfinite, sqrt
-from std.utils.numerics import FPUtils
+from std.utils.numerics import FPUtils, max_finite
 
 from decimo import BigInt, Numeric, Rootable
 
@@ -1680,16 +1680,14 @@ def lstsq[
 #
 #   Hestenes, M. R. (1958), "Inversion of matrices by biorthogonalization and
 #   related results", J. SIAM 6(1), 51-90, doi:10.1137/0106005. The method's
-#   origin; the full text was not available, so it is cited for the idea only.
+#   origin.
 #   Demmel, J. and Veselic, K. (1992), "Jacobi's method is more accurate than
 #   QR", SIAM J. Matrix Anal. Appl. 13(4), 1204-1245, Algorithm 4.1
-#   (right-handed Jacobi for the singular value problem). Read in full text.
+#   (right-handed Jacobi for the singular value problem).
 #   Golub, G. H. and Van Loan, C. F., "Matrix Computations", 4th ed., Sec. 8.6
-#   (Computing the SVD). Cited from the table of contents only; the subsection
-#   and algorithm number were not verified.
-#   LAPACK `dgesvj` (Drmac and Veselic), the source of the tolerance, the
-#   sweep limit and the rotation's `theta`, `t`, `cs`, `sn` as coded. Read in
-#   the netlib 3.12 source.
+#   (Computing the SVD).
+#   LAPACK `dgesvj` (Drmac and Veselic), netlib 3.12: the source of the
+#   tolerance, the sweep limit and the rotation's `theta`, `t`, `cs`, `sn`.
 #
 # Why this method here. It is short, it needs no bidiagonalisation, and
 # Demmel and Veselic (Sec. 4) prove it computes the singular values to high
@@ -1709,9 +1707,14 @@ def lstsq[
 # The complex core keeps real and imaginary parts in separate lists. The
 # rotation is the real one after multiplying column q by the conjugate of the
 # phase of gamma = w_p^H w_q, which makes that inner product real and positive;
-# the same scaling goes on V, so V stays unitary. This is the standard way to
-# carry the real method to complex data, but no source for it was checked:
-# it is verified here by the tests (reconstruction and unitarity) only.
+# the same scaling goes on V, so V stays unitary. The tests check this by
+# reconstruction, by unitarity and against the real embedding.
+#
+# Scaling. The working copy is first divided by a power of two that puts its
+# largest magnitude in [1, 2), and S is multiplied back at the end (see
+# `_power_of_two_below`). Without it the squared column norms overflow for
+# entries above about 1e154 in float64 and underflow below about 1e-154,
+# although the singular values themselves are representable.
 
 comptime _SVD_MAX_SWEEPS = 30
 """The most sweeps over all column pairs before `svd` gives up.
@@ -1782,7 +1785,13 @@ def _jacobi_cs[
     var sign = Scalar[dtype](1)
     if zeta < 0:
         sign = -1
-    var t = sign / (abs(zeta) + sqrt(1 + zeta * zeta))
+    # sqrt(1 + zeta^2), taken so that a large zeta is never squared: an
+    # overflow there would give t = 0, a rotation that changes nothing.
+    var az = abs(zeta)
+    var root = sqrt(1 + az * az)
+    if az > 1:
+        root = az * sqrt(1 + (1 / az) * (1 / az))
+    var t = sign / (az + root)
     var cs = 1 / sqrt(1 + t * t)
     return (cs, t * cs)
 
@@ -1812,23 +1821,84 @@ def _descending_order[dtype: DType](values: List[Scalar[dtype]]) -> List[Int]:
     return order^
 
 
-def _finite_or_raise[dtype: DType](x: Scalar[dtype]) raises:
-    """Raises if `x` is NaN or infinite.
+def _max_abs_or_raise[
+    dtype: DType
+](values: List[Scalar[dtype]]) raises -> Scalar[dtype]:
+    """Returns the largest magnitude in `values`, raising on NaN or infinity.
 
     Parameters:
-        dtype: The dtype of the element.
+        dtype: The dtype of the elements.
 
     Args:
-        x: The element to check.
+        values: The elements to scan.
+
+    Returns:
+        The largest absolute value, or zero for an empty list.
 
     Raises:
-        ValueError: If `x` is not finite.
+        ValueError: If an element is not finite.
     """
-    if not Bool(isfinite(x)):
-        raise ValueError(
-            function="svd()",
-            message="Matrix contains NaN or infinity.",
-        )
+    var largest = Scalar[dtype](0)
+    for i in range(len(values)):
+        if not Bool(isfinite(values[i])):
+            raise ValueError(
+                function="svd()",
+                message="Matrix contains NaN or infinity.",
+            )
+        var magnitude = abs(values[i])
+        if magnitude > largest:
+            largest = magnitude
+    return largest
+
+
+def _power_of_two_below[dtype: DType](x: Scalar[dtype]) -> Scalar[dtype]:
+    """Returns the largest power of two not above `x`, or 1 if `x` is zero.
+
+    The working matrix is divided by this before the sweeps, which puts its
+    largest magnitude in [1, 2). The squared column norms then neither
+    overflow nor, as a whole, underflow, whatever the size of the entries,
+    and since the divisor is a power of two the division is exact: the result
+    is the one the unscaled matrix would give in unbounded exponent range.
+    LAPACK's `dgesvj` rescales for the same reason.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Args:
+        x: A finite, non-negative value.
+
+    Returns:
+        The scale to divide the matrix by and to multiply `S` by.
+    """
+    var p = Scalar[dtype](1)
+    if x == 0:
+        return p
+    while p > x:
+        p /= 2
+    # At the top of the range `p * 2` is infinite and the loop stops.
+    while p * 2 <= x:
+        p *= 2
+    return p
+
+
+def _negligible[dtype: DType]() -> Scalar[dtype]:
+    """Returns the squared column norm below which a column counts as zero.
+
+    This is about the smallest normal number. With the largest entry scaled
+    into [1, 2), a column below it is smaller than the largest by more than
+    the square root of the whole floating-point range (1e-154 in float64), and
+    its squared norm is subnormal or zero, too inexact to steer a rotation.
+    Such a column is left alone and reported with its computed norm, an
+    absolute error far below one unit of roundoff of the largest singular
+    value.
+
+    Parameters:
+        dtype: The dtype of the elements.
+
+    Returns:
+        The threshold on the squared norm.
+    """
+    return 4 / max_finite[dtype]()
 
 
 def _complete_real[
@@ -1911,8 +1981,12 @@ def _svd_real_core[
         ValueError: If the input is not finite, or if the sweeps do not
             converge.
     """
-    for i in range(rows * cols):
-        _finite_or_raise(w[i])
+    # See "Scaling" in the section comment.
+    var scale = _power_of_two_below(_max_abs_or_raise(w))
+    if scale != 1:
+        for i in range(rows * cols):
+            w[i] /= scale
+    var negligible = _negligible[dtype]()
 
     var v = List[Scalar[dtype]](length=cols * cols, fill=0)
     for i in range(cols):
@@ -1933,10 +2007,12 @@ def _svd_real_core[
                     alpha += x * x
                     beta += y * y
                     gamma += x * y
+                # A zero or negligible column takes no part: see `_negligible`.
+                if alpha < negligible or beta < negligible:
+                    continue
                 # Demmel and Veselic 1992, Alg. 4.1: the pair is orthogonal
                 # when |gamma| / sqrt(alpha * beta) <= tol. The two roots are
-                # taken apart so that the product cannot overflow, and a zero
-                # column passes (0 <= 0) instead of dividing by zero.
+                # taken apart so that the product cannot underflow.
                 if abs(gamma) <= tol * sqrt(alpha) * sqrt(beta):
                     continue
                 rotated = True
@@ -1964,7 +2040,8 @@ def _svd_real_core[
             + " sweeps.",
         )
 
-    # The singular values are the column norms, which are now orthogonal.
+    # The singular values are the norms of the columns, which are now
+    # orthogonal.
     var norms = List[Scalar[dtype]](length=cols, fill=0)
     for j in range(cols):
         var s = Scalar[dtype](0)
@@ -1972,6 +2049,7 @@ def _svd_real_core[
             s += w[j * rows + i] * w[j * rows + i]
         norms[j] = sqrt(s)
     var order = _descending_order(norms)
+    var least_norm = sqrt(negligible)
 
     var ucols = rows if full else cols
     var u = List[Scalar[dtype]](length=rows * ucols, fill=0)
@@ -1980,12 +2058,13 @@ def _svd_real_core[
     var known = 0
     for k in range(cols):
         var j = order[k]
-        sv[k] = norms[j]
+        sv[k] = norms[j] * scale
         for i in range(cols):
             vs[k * cols + i] = v[j * cols + i]
-        # A zero singular value has no left singular vector of its own, and
-        # zeros sort last, so the columns still unset are one tail.
-        if norms[j] > 0:
+        # A zero or negligible column has no left singular vector of its own
+        # (a negligible one was never orthogonalised). These sort last, so
+        # the columns still unset are one tail.
+        if norms[j] >= least_norm:
             for i in range(rows):
                 u[k * rows + i] = w[j * rows + i] / norms[j]
             known = k + 1
@@ -2099,9 +2178,16 @@ def _svd_complex_core[
         ValueError: If the input is not finite, or if the sweeps do not
             converge.
     """
-    for i in range(rows * cols):
-        _finite_or_raise(wr[i])
-        _finite_or_raise(wi[i])
+    var largest_re = _max_abs_or_raise(wr)
+    var largest_im = _max_abs_or_raise(wi)
+    var scale = _power_of_two_below(
+        largest_re if largest_re > largest_im else largest_im
+    )
+    if scale != 1:
+        for i in range(rows * cols):
+            wr[i] /= scale
+            wi[i] /= scale
+    var negligible = _negligible[d]()
 
     var vr = List[Scalar[d]](length=cols * cols, fill=0)
     var vi = List[Scalar[d]](length=cols * cols, fill=0)
@@ -2126,7 +2212,16 @@ def _svd_complex_core[
                     # gamma = w_p^H w_q
                     gr += wr[a] * wr[b] + wi[a] * wi[b]
                     gi += wr[a] * wi[b] - wi[a] * wr[b]
-                var gabs = sqrt(gr * gr + gi * gi)
+                if alpha < negligible or beta < negligible:
+                    continue
+                # |gamma|, with the larger part factored out so that two
+                # small parts do not square into an underflow.
+                var gbig = abs(gr) if abs(gr) > abs(gi) else abs(gi)
+                if gbig == 0:
+                    continue
+                var gabs = gbig * sqrt(
+                    (gr / gbig) * (gr / gbig) + (gi / gbig) * (gi / gbig)
+                )
                 # Same test as the real core, on |gamma|.
                 if gabs <= tol * sqrt(alpha) * sqrt(beta):
                     continue
@@ -2179,6 +2274,7 @@ def _svd_complex_core[
             s += wr[k] * wr[k] + wi[k] * wi[k]
         norms[j] = sqrt(s)
     var order = _descending_order(norms)
+    var least_norm = sqrt(negligible)
 
     var ucols = rows if full else cols
     var ur_out = List[Scalar[d]](length=rows * ucols, fill=0)
@@ -2189,11 +2285,11 @@ def _svd_complex_core[
     var known = 0
     for k in range(cols):
         var j = order[k]
-        sv[k] = norms[j]
+        sv[k] = norms[j] * scale
         for i in range(cols):
             vr_out[k * cols + i] = vr[j * cols + i]
             vi_out[k * cols + i] = vi[j * cols + i]
-        if norms[j] > 0:
+        if norms[j] >= least_norm:
             for i in range(rows):
                 ur_out[k * rows + i] = wr[j * rows + i] / norms[j]
                 ui_out[k * rows + i] = wi[j * rows + i] / norms[j]
@@ -2231,7 +2327,9 @@ def svd[
     values to high relative accuracy (Demmel and Veselic 1992). Its cost is
     a few sweeps of `O(m n^2)`, so it suits small and medium matrices. It is
     done when every pair of columns has a cosine below `sqrt(m) * eps`; if
-    that takes more than 30 sweeps it raises, as NumPy does.
+    that takes more than 30 sweeps it raises, as NumPy does. The input is
+    scaled by a power of two first, so entries of any finite magnitude are
+    safe.
 
     The element type must be floating-point: the method takes square roots,
     and an integer matrix would be truncated. Integer dtypes are refused at

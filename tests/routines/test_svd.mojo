@@ -336,6 +336,77 @@ def test_svd_wide_range_of_scales() raises:
 
 
 # ===----------------------------------------------------------------------===#
+# Very large and very small entries
+# ===----------------------------------------------------------------------===#
+# The squared column norms of these matrices overflow or underflow, though the
+# singular values themselves are representable. `svd` scales the input by a
+# power of two first, so the values come out to full precision. The expected
+# values are those of [[1, 2], [3, 4]], scaled.
+
+
+def test_svd_very_large_entries() raises:
+    """Test entries whose squares overflow."""
+    var a = la.matrix[Float64]([[1e200, 2e200], [3e200, 4e200]])
+    var r = svd(a)
+    ref U = r[0]
+    ref S = r[1]
+    ref Vh = r[2]
+    testing.assert_almost_equal(S[0] / 1e200, 5.464985704219043, atol=1e-13)
+    testing.assert_almost_equal(S[1] / 1e200, 0.3659661906262578, atol=1e-13)
+    for i in range(2):
+        for j in range(2):
+            var s = 0.0
+            for p in range(2):
+                s += U[i, p] * (S[p] / 1e200) * Vh[p, j]
+            testing.assert_almost_equal(s, a[i, j] / 1e200, atol=1e-13)
+
+
+def test_svd_very_small_entries() raises:
+    """Test entries whose squares underflow to zero."""
+    var a = la.matrix[Float64]([[1e-200, 2e-200], [3e-200, 4e-200]])
+    var S = svd(a)[1].copy()
+    testing.assert_almost_equal(S[0] / 1e-200, 5.464985704219043, atol=1e-13)
+    testing.assert_almost_equal(S[1] / 1e-200, 0.3659661906262578, atol=1e-13)
+
+
+def test_svd_float32_large_and_small_entries() raises:
+    """Test the same in `Float32`, whose range ends near 1e38."""
+    var big = la.matrix[Float32]([[1e30, 2e30], [3e30, 4e30]])
+    var S = svd(big)[1].copy()
+    testing.assert_almost_equal(S[0] / 1e30, 5.4649857, atol=1e-5)
+    testing.assert_almost_equal(S[1] / 1e30, 0.3659662, atol=1e-5)
+    var small = la.matrix[Float32]([[1e-30, 2e-30], [3e-30, 4e-30]])
+    var T = svd(small)[1].copy()
+    testing.assert_almost_equal(T[0] / 1e-30, 5.4649857, atol=1e-5)
+    testing.assert_almost_equal(T[1] / 1e-30, 0.3659662, atol=1e-5)
+
+
+def test_svd_complex_very_large_entries() raises:
+    """Test a complex matrix whose squared entries overflow."""
+    var a = la.from_string[CFloat64]("[[3e200i, 0], [0, -4e200]]")
+    var S = svd(a)[1].copy()
+    testing.assert_almost_equal(S[0] / 1e200, 4.0, atol=1e-13)
+    testing.assert_almost_equal(S[1] / 1e200, 3.0, atol=1e-13)
+
+
+def test_svd_negligible_column() raises:
+    """Test a column far below the others, whose squared norm underflows.
+
+    Its singular value is below anything `Float64` can tell from zero next to
+    the other one, so only the large value, the ordering and the
+    orthogonality of the factors are checked. It used to stop the iteration
+    from converging.
+    """
+    var a = la.matrix[Float64]([[1e-170, 1.0], [0.0, 1.0]])
+    var r = svd(a)
+    ref S = r[1]
+    testing.assert_almost_equal(S[0], sqrt(2.0), atol=1e-14)
+    testing.assert_true(S[1] >= 0 and S[1] < 1e-150)
+    _check_real(a, True)
+    _check_real(a, False)
+
+
+# ===----------------------------------------------------------------------===#
 # Layouts and views
 # ===----------------------------------------------------------------------===#
 
