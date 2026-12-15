@@ -1620,19 +1620,24 @@ stride-aware loop that any layout lands on. A view with `row_stride = 8` and
 `col_stride = 2` gives the same answers as the densified copy of itself.
 
 Layout is therefore a performance question, and the answer usually favours
-densifying. Multiplying two 256×256 views carved column-wise out of a wider
-buffer:
+densifying. Multiplying two `float64` 256×256 views carved column-wise out of a
+wider buffer:
 
-| Path                                     | Time     |
-| ---------------------------------------- | -------- |
-| `matmul` on the strided views directly   | ~2800 µs |
-| `contiguous()` on both operands          | ~260 µs  |
-| `matmul` on the densified copies         | ~1100 µs |
+| Path                                   | Linamo's own kernels | Accelerate (macOS) |
+| -------------------------------------- | -------------------- | ------------------ |
+| `matmul` on the strided views directly | ~2600 µs             | ~180 µs            |
+| `contiguous()` on both operands        | ~130 µs              | ~130 µs            |
+| `matmul` on the densified copies       | ~290 µs              | ~75 µs             |
 
-The copy costs about a quarter of one dense multiply and removes about 1700 µs
-from it, so it repays itself before the first operation finishes. Call
-`contiguous()` once when a non-contiguous array is about to see real work, and
-skip it for a one-off `det` or `sum`.
+With Linamo's own kernels, which serve every element type on Linux and every
+type but `float32` and `float64` on macOS, the copy costs about half of one
+dense multiply and removes about 2300 µs from it, so it repays itself before
+the first operation finishes. Call `contiguous()` once when a non-contiguous
+array is about to see real work, and skip it for a one-off `det` or `sum`. On
+macOS, a `float32` or `float64` `matmul` goes to Apple's Accelerate (see
+[Why matmul has several implementations](#why-matmul-has-several-implementations)),
+and Linamo copies a strided operand for it, so the call is already fast; an
+explicit copy still pays when the operand is used more than once.
 
 ### The one rule: do not reallocate
 
@@ -2114,7 +2119,8 @@ The kernels currently in use are:
 `_matmul_view_simd` is the one kernel that dispatches on more than "contiguous
 or not": it picks between four loop orders depending on which operand is row-
 or column-contiguous, because for matrix multiplication the layout changes the
-algorithm and not just the addressing.
+algorithm and not just the addressing. On macOS it first hands `float32` and
+`float64` products to Accelerate.
 
 The in-place kernels are the only ones without a `MatrixView` counterpart, and
 that is a language constraint rather than a choice --- see
@@ -2133,6 +2139,18 @@ order, so matrix multiplication is written more than once:
 
 The dispatch happens once, before the loop, so the inner loop stays free of
 tests.
+
+On macOS, a `float32` or `float64` product of at least 512 scalar
+multiplications skips all four and calls `cblas_sgemm` or `cblas_dgemm` from
+Apple's Accelerate, which ships with the system and uses the matrix hardware of
+Apple silicon. For large dense matrices it is about 3 to 8 times faster than
+the loops above for `float64` and 6 to 15 times for `float32`; smaller products
+stay with the loops, where the call would cost more than the arithmetic. BLAS
+reads an operand whose rows or columns are contiguous in place, and Linamo
+copies any other operand into a dense buffer first. The choice is made at
+compile time, so on other systems and for other element types none of this is
+compiled. Results can differ from the loops above in the last bits, because
+BLAS adds the products in a different order.
 
 ---
 

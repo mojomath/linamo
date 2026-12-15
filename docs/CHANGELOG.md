@@ -15,6 +15,7 @@ This is a list of changes for the Linamo package.
 
 ### 🛠 Changed
 
+1. On macOS, `matmul` of `float32` and `float64` matrices calls Apple's Accelerate (`cblas_sgemm` / `cblas_dgemm`), about 3 to 8 times faster for `float64` and 6 to 15 times for `float32` on large dense matrices, and more on strided views. Results can differ from before in the last bits.
 1. `rand`'s `low` and `high` may be of any scalar type, e.g. `Float64` bounds for a `Float32` matrix. Before, they had to be of the element type. For an integer element type, `rand` raises `ValueError` if a bound is not a whole number the type can hold.
 
 ### 🛠 Fixed

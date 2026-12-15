@@ -817,10 +817,11 @@ dtypes and `BInt` are refused at compile time.
 
 ## Phase 10 — Performance & Polish
 
-> **Status: □ Not started**
+> **Status: In progress** --- `matmul` calls Accelerate on macOS
 
 | Item                                   | Module                 | Notes                      |
 | -------------------------------------- | ---------------------- | -------------------------- |
+| Accelerate `matmul` on macOS ✓         | `routines/math.mojo`   | float32 and float64        |
 | Optimized matmul for all layout combos | `routines/math.mojo`   | See [MANUAL.md](MANUAL.md) |
 | (C@C, F@F, C@F, F@C, V@*)              |                        |                            |
 | Tiled / blocked matmul                 | `routines/math.mojo`   | Cache-friendly             |

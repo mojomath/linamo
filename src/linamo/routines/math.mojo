@@ -3,6 +3,7 @@ Defines mathematical routines for matrices.
 """
 
 from std.algorithm import vectorize
+from std.ffi import OwnedDLHandle
 from max.algorithm import parallelize
 from std.sys import (
     CompilationTarget,
@@ -198,17 +199,172 @@ def _matmul_workers(items: Int) -> Int:
     return workers
 
 
-def _matmul_view_simd[
+# --------------------------------------------------------------------------- #
+# Apple Accelerate (macOS, float32 and float64)
+# --------------------------------------------------------------------------- #
+# On macOS, float32 and float64 products go to `cblas_sgemm` / `cblas_dgemm` in
+# Apple's Accelerate framework, which ships with every macOS and reaches the
+# matrix hardware of Apple silicon that SIMD code cannot. On other systems and
+# for other element types, the `comptime if` in `_matmul_view_simd` drops this
+# path at compile time.
+#
+# The library is opened on every call. `dlopen` of a loaded library is cheap
+# when it is given the library's install name; what costs microseconds is
+# `dlsym` through the umbrella framework, which only re-exports the symbol, so
+# the framework path is the second choice.
+
+comptime _LIBBLAS_PATH = (
+    "/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks"
+    "/vecLib.framework/Versions/A/libBLAS.dylib"
+)
+"""Install name of Accelerate's BLAS library: the fast one to open."""
+
+comptime _ACCELERATE_PATH = (
+    "/System/Library/Frameworks/Accelerate.framework/Accelerate"
+)
+"""The umbrella framework, in case the install name ever moves."""
+
+comptime _CBLAS_ROW_MAJOR = Int32(101)
+comptime _CBLAS_NO_TRANS = Int32(111)
+comptime _CBLAS_TRANS = Int32(112)
+
+comptime _ACCELERATE_MIN_WORK = 8 * 8 * 8
+"""`M * N * K` below which the call costs more than the arithmetic."""
+
+
+def _uses_accelerate[dtype: DType]() -> Bool:
+    """Whether float `dtype` products go to Accelerate on this target."""
+    return CompilationTarget.is_macos() and dtype in (
+        DType.float32,
+        DType.float64,
+    )
+
+
+def _blas_operand(
+    row_stride: Int, col_stride: Int, nrows: Int, ncols: Int
+) -> Tuple[Bool, Int32, Int32]:
+    """Describes one operand to row-major CBLAS.
+
+    Returns whether BLAS can read the operand in place, its transpose flag and
+    its leading dimension. Rows that are contiguous are read as they are;
+    contiguous columns are read as the rows of the transpose.
+    """
+    comptime int32_max = Int(Int32.MAX)
+    if col_stride == 1 and ncols <= row_stride <= int32_max and row_stride > 0:
+        return (True, _CBLAS_NO_TRANS, Int32(row_stride))
+    if row_stride == 1 and nrows <= col_stride <= int32_max and col_stride > 0:
+        return (True, _CBLAS_TRANS, Int32(col_stride))
+    return (False, Int32(0), Int32(0))
+
+
+def _open_blas() raises -> OwnedDLHandle:
+    """Opens Accelerate's BLAS, by install name first."""
+    try:
+        return OwnedDLHandle(_LIBBLAS_PATH)
+    except:
+        return OwnedDLHandle(_ACCELERATE_PATH)
+
+
+def _dense_rows[
+    dtype: DType, origin: Origin, //
+](view: MatrixView[Scalar[dtype], origin]) -> List[Scalar[dtype]]:
+    """Copies `view` into a new row-major buffer with no padding."""
+    var out = List[Scalar[dtype]](capacity=view.nrows() * view.ncols())
+    for i in range(view.nrows()):
+        for j in range(view.ncols()):
+            out.append(view[i, j])
+    return out^
+
+
+def _matmul_accelerate[
     dtype: DType, origin_a: Origin, origin_b: Origin, //
+](
+    a: MatrixView[Scalar[dtype], origin_a],
+    b: MatrixView[Scalar[dtype], origin_b],
+    mut result: Matrix[Scalar[dtype]],
+) -> Bool:
+    """Writes `a @ b` into the C-contiguous `result` through Accelerate.
+
+    BLAS reads an operand in place when its rows or its columns are
+    contiguous. Any other operand (a strided or broadcast view) is copied into
+    a dense buffer first: the copy is O(n^2) against the product's O(n^3), and
+    BLAS on the copy is far faster than Linamo's general loop on the view.
+
+    Returns False, leaving `result` untouched, when the product is too small
+    to be worth the call or the library cannot be loaded; the caller then runs
+    its own kernel.
+    """
+    comptime gemm_name = (
+        "cblas_dgemm" if dtype == DType.float64 else "cblas_sgemm"
+    )
+    comptime int32_max = Int(Int32.MAX)
+    var M = a.nrows()
+    var N = b.ncols()
+    var K = a.ncols()
+    if M * N * K < _ACCELERATE_MIN_WORK:
+        return False
+    if M > int32_max or N > int32_max or K > int32_max:
+        return False
+
+    var op_a = _blas_operand(a.row_stride(), a.col_stride(), M, K)
+    var op_b = _blas_operand(b.row_stride(), b.col_stride(), K, N)
+    comptime Ptr = Pointer[Scalar[dtype], ImmutAnyOrigin]
+    var a_ptr = rebind[Ptr](a._data.unsafe_ptr().unsafe_offset(a.offset()))
+    var b_ptr = rebind[Ptr](b._data.unsafe_ptr().unsafe_offset(b.offset()))
+    # Stay empty unless an operand has to be copied. They must outlive the
+    # call, which the `_ = ...^` lines below make explicit (see issue #1).
+    var a_copy = List[Scalar[dtype]]()
+    var b_copy = List[Scalar[dtype]]()
+    if not op_a[0]:
+        a_copy = _dense_rows(a)
+        a_ptr = rebind[Ptr](a_copy.unsafe_ptr())
+        op_a = (True, _CBLAS_NO_TRANS, Int32(K))
+    if not op_b[0]:
+        b_copy = _dense_rows(b)
+        b_ptr = rebind[Ptr](b_copy.unsafe_ptr())
+        op_b = (True, _CBLAS_NO_TRANS, Int32(N))
+
+    var done = True
+    try:
+        var lib = _open_blas()
+        var gemm = lib.get_function(gemm_name)
+        gemm(
+            _CBLAS_ROW_MAJOR,
+            op_a[1],
+            op_b[1],
+            Int32(M),
+            Int32(N),
+            Int32(K),
+            Scalar[dtype](1),
+            a_ptr,
+            op_a[2],
+            b_ptr,
+            op_b[2],
+            Scalar[dtype](0),
+            result._data.unsafe_ptr(),
+            Int32(N),
+        )
+    except:
+        done = False
+    _ = a_copy^
+    _ = b_copy^
+    return done
+
+
+def _matmul_view_simd[
+    dtype: DType, origin_a: Origin, origin_b: Origin, //, use_blas: Bool = True
 ](
     a: MatrixView[Scalar[dtype], origin_a],
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[dtype]]:
     """Core matrix multiplication on MatrixView operands.
 
-    Dispatches to one of four SIMD-optimised paths based on the memory layout
+    On macOS, float32 and float64 products go to Accelerate (see
+    `_matmul_accelerate`). Everything else dispatches to one of four
+    SIMD-optimised paths based on the memory layout
     of the two operands, falling back to a general stride-aware loop when
-    neither operand has contiguous rows or columns.
+    neither operand has contiguous rows or columns. `use_blas=False` skips
+    Accelerate, so that tests reach the paths below on macOS too.
 
     **Path 1 - B row-contiguous** (covers R×R, F×R, any×R):
         Vectorize across B's row (SIMD load), parallelize over A's rows.
@@ -245,6 +401,10 @@ def _matmul_view_simd[
 
     # Result is always C-contiguous (row-major).
     var result = Matrix[Scalar[dtype]](M, N, N, 1)
+
+    comptime if use_blas and _uses_accelerate[dtype]():
+        if _matmul_accelerate(a, b, result):
+            return result^
 
     # Shared pointer setup – used by all SIMD paths.
     var a_ptr = a._data.unsafe_ptr()
