@@ -7,7 +7,7 @@ transpose, trace, LU, Cholesky, QR against numpy.linalg as ground truth.
 
 import std.testing as testing
 from linamo.routines.creation import eye
-from linamo.routines.linalg import transpose, trace, lu, cholesky, qr, norm
+from linamo.routines.linalg import transpose, trace, lu, cholesky, qr, svd, norm
 from linamo.routines.manipulation import contiguous
 from linamo.routines.math import matmul
 from linamo.routines.numpy_interop import from_numpy, to_numpy
@@ -299,6 +299,70 @@ def test_norm_random_against_numpy() raises:
             var label = String(r, "x", c, " ord=", orders[k])
             testing.assert_almost_equal(norm(a, orders[k]), want, label)
             testing.assert_almost_equal(norm(f, orders[k]), want, label)
+
+
+# ===----------------------------------------------------------------------===#
+# svd
+# ===----------------------------------------------------------------------===#
+
+
+def test_svd_singular_values_against_numpy() raises:
+    """Compare S with numpy.linalg.svd, in both modes and both layouts.
+
+    Only the singular values are compared: the singular vectors are unique
+    up to a sign, so `U` and `Vh` are checked by reconstruction instead.
+    """
+    var np = Python.import_module("numpy")
+    np.random.seed(5)
+    var shapes: List[Tuple[Int, Int]] = [(1, 1), (3, 5), (8, 2), (17, 17)]
+    for shape in shapes:
+        var r = shape[0]
+        var c = shape[1]
+        var a_np = np.random.randn(r, c)
+        var a = from_numpy(a_np)
+        var f = contiguous(a, order="F")
+        var want = np.linalg.svd(a_np, compute_uv=False)
+        var k = min(r, c)
+        for full in [True, False]:
+            var res = svd(a, full_matrices=full)
+            var res_f = svd(f, full_matrices=full)
+            ref U = res[0]
+            ref S = res[1]
+            ref Vh = res[2]
+            for i in range(k):
+                var label = String(r, "x", c, " S[", i, "]")
+                var w = Float64(py=want[i])
+                testing.assert_almost_equal(
+                    S[i], w, label, rtol=1e-10, atol=1e-12
+                )
+                testing.assert_almost_equal(
+                    res_f[1][i], w, label, rtol=1e-10, atol=1e-12
+                )
+            # U[:, :k] diag(S) Vh[:k, :] is A.
+            for i in range(r):
+                for j in range(c):
+                    var s = 0.0
+                    for p in range(k):
+                        s += U[i, p] * S[p] * Vh[p, j]
+                    testing.assert_almost_equal(
+                        s,
+                        a[i, j],
+                        String(r, "x", c, " A[", i, ",", j, "]"),
+                        atol=1e-11,
+                    )
+
+
+def test_svd_rank_deficient_against_numpy() raises:
+    """Compare S of a rank-3 matrix with numpy.linalg.svd."""
+    var np = Python.import_module("numpy")
+    np.random.seed(9)
+    var a_np = np.matmul(np.random.randn(9, 3), np.random.randn(3, 6))
+    var want = np.linalg.svd(a_np, compute_uv=False)
+    var S = svd(from_numpy(a_np))[1].copy()
+    for i in range(6):
+        testing.assert_almost_equal(
+            S[i], Float64(py=want[i]), String("S[", i, "]"), atol=1e-12
+        )
 
 
 def main() raises:

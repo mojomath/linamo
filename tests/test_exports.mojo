@@ -106,5 +106,18 @@ def test_elementwise_routines_are_exported() raises:
     testing.assert_equal(la.pow(a, b)[0, 0], 16.0)
 
 
+# ===----------------------------------------------------------------------===#
+# Decompositions
+# ===----------------------------------------------------------------------===#
+
+
+def test_svd_is_exported() raises:
+    """Test that `svd` resolves as `la.svd`, with its keyword."""
+    var a = la.matrix[Float64]([[3.0, 0.0], [0.0, 4.0]])
+    var r = la.svd(a, full_matrices=False)
+    testing.assert_equal(r[1][0], 4.0)
+    testing.assert_equal(r[1][1], 3.0)
+
+
 def main() raises:
     testing.TestSuite.discover_tests[__functions_in_module()]().run()
