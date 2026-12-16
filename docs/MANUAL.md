@@ -1,3 +1,11 @@
+<!--
+The `mdbook:` comments in this file split it into the pages of the online
+book (linamo.mojo-lang.com, built by the linamo-docs repository). A page runs
+from its `page` comment to the next one; `skip` leaves a part out of the book.
+GitHub does not show these comments. A new section that should be a page of
+its own needs a `page` comment above its heading.
+-->
+<!-- mdbook: page file="introduction.md" title="Introduction" -->
 # Linamo User Manual
 
 A working guide to the library: what the types are, what you can do to them, and why a few things are spelled the way they are.
@@ -5,6 +13,8 @@ A working guide to the library: what the types are, what you can do to them, and
 This manual is written for someone who knows NumPy and is meeting Mojo's ownership rules for the first time. Most of Linamo can be guessed at from NumPy. The part that cannot is [The two types](#the-two-types), which is therefore where the manual starts — read that chapter and the rest will not surprise you.
 
 The per-symbol reference (every signature, parameter and raise) lives in the docstrings and is generated with `mojo doc`; see [Generating the symbol reference](#generating-the-symbol-reference). This manual is the prose half: the shape of the API, not an enumeration of it.
+
+<!-- mdbook: skip -->
 
 - [Linamo User Manual](#linamo-user-manual)
   - [Getting started](#getting-started)
@@ -68,8 +78,9 @@ The per-symbol reference (every signature, parameter and raise) lives in the doc
     - [Why matmul has several implementations](#why-matmul-has-several-implementations)
   - [Appendix B: what is not here yet](#appendix-b-what-is-not-here-yet)
 
----
+<!-- mdbook: end skip -->
 
+<!-- mdbook: page file="getting-started.md" -->
 ## Getting started
 
 Linamo targets Mojo `1.2.0` and MAX `>=26.7.0`, and is published to the [modular-community](https://prefix.dev/channels/modular-community/packages/linamo) channel. In a project that has that channel in its `pixi.toml`:
@@ -223,8 +234,7 @@ pixi run mojo doc -I src src/linamo -o api.json
 This walks every docstring in the package and emits a structured JSON reference.
 Modular's tool does not yet render HTML, so the JSON is the artefact for now.
 
----
-
+<!-- mdbook: page file="two-types.md" -->
 ## The two types
 
 | Type           | Owns its data | Mutable                       | Cost to create |
@@ -411,8 +421,7 @@ var v = view_mut(a, Slice(0, 2), Slice(0, 2))
 var c = v.as_imm() + v.as_imm()
 ```
 
----
-
+<!-- mdbook: page file="creating.md" -->
 ## Creating matrices
 
 | Call                                               | Gives you                                     |
@@ -558,8 +567,7 @@ text, `0.1` is a tenth, and `la.sum` over `E` above is exactly `1`.
 2^127, one past what any built-in width holds, so there is no literal type it
 could have passed through on the way in.
 
----
-
+<!-- mdbook: page file="printing.md" -->
 ## Printing a matrix
 
 `print` writes a header line and then the grid; `__str__` writes the grid on
@@ -660,8 +668,7 @@ working precision of the arbitrary-precision element types.
 All three matrix types print through this one module, so `Matrix`,
 `MatrixView` and `StaticMatrix` differ in their header line and nowhere else.
 
----
-
+<!-- mdbook: page file="indexing.md" -->
 ## Indexing and slicing
 
 ```mojo
@@ -698,8 +705,7 @@ a routine has to be told about — every routine in the library accepts one.
 To turn a view back into an owning matrix, call `to_matrix()`. It always
 produces dense, C-contiguous storage, however strided the source was.
 
----
-
+<!-- mdbook: page file="copying.md" -->
 ## Copying and assignment
 
 `Matrix` is explicitly copyable but not *implicitly* copyable, so a plain
@@ -722,8 +728,7 @@ materialising a view into owned storage has its own name, `to_matrix()`. It is
 the one place in the view API that allocates, and it always produces dense,
 C-contiguous storage regardless of how strided the source was.
 
----
-
+<!-- mdbook: page file="operators.md" -->
 ## Operators
 
 Both `Matrix` and `MatrixView` carry the full arithmetic operator set. Every
@@ -854,8 +859,7 @@ The borrow checker will not produce a mutable reference to `a` while a view
 borrowing `a` is still alive. This is the same mechanism that makes views safe
 in general - no runtime flag, no defensive copy.
 
----
-
+<!-- mdbook: page file="comparing.md" -->
 ## Comparing matrices
 
 Every comparison here is element-wise: it answers the question once per
@@ -983,8 +987,7 @@ For the six comparisons this form is what the operator already calls --- `A >
 The closeness and logical ones have no operator, so they sit on `la.` beside
 their matrix forms.
 
----
-
+<!-- mdbook: page file="mutating.md" -->
 ## Mutating a matrix
 
 An owned matrix has one write method, `set`, plus `store` for a SIMD run.
@@ -1040,8 +1043,7 @@ with `as_imm()` when you need to read through it more than once.
 The slice arguments are `Slice(start, stop)` values rather than `a:b` syntax,
 because `a:b` is only legal inside `[]`. `Slice(a, b, step)` works too.
 
----
-
+<!-- mdbook: page file="iteration.md" -->
 ## Iteration
 
 `len()` returns the number of rows, so it agrees with what iteration yields.
@@ -1070,8 +1072,7 @@ Rows yielded by `rows()`, `cols()` and `for ... in` are read-only. To write
 through them, use `rows_mut` / `cols_mut` from
 [`routines.mutation`](#mutating-a-matrix).
 
----
-
+<!-- mdbook: page file="reductions.md" -->
 ## Reductions, searches and sorts
 
 Every routine here comes in two forms: without an axis it reduces the whole
@@ -1131,8 +1132,7 @@ Reducing an empty matrix gives zero for `sum` and one for `prod`; `min` and
 All of these accept a `Matrix` or a `MatrixView` — including a strided one —
 and a routine that works on `A` works unchanged on `A[0:4:2, 1:5:2]`.
 
----
-
+<!-- mdbook: page file="statistics.md" -->
 ## Statistics
 
 `mean`, `variance` and `stddev` reduce like `sum`: without an axis over the
@@ -1188,8 +1188,7 @@ For a complex element the squared deviation is `|x - mean|^2`, so a variance
 is real, returned as a complex number with a zero imaginary part, and `cov`
 and `corrcoef` are Hermitian rather than symmetric.
 
----
-
+<!-- mdbook: page file="custom-reductions.md" -->
 ## Custom reductions
 
 Two building blocks in `routines.functional` cover the reductions the library
@@ -1234,8 +1233,7 @@ inlines. The kernel's origin has to name the buffer it will be handed, and
 `type_of(A.view()).origin` is how a caller spells it: the origin that a view of
 `A` carries, without naming `A`'s buffer directly.
 
----
-
+<!-- mdbook: page file="shape-and-layout.md" -->
 ## Shape and layout
 
 ### The two layouts
@@ -1322,8 +1320,7 @@ write would be visible in places the caller did not name.
 `astype` uses Mojo's `SIMD.cast`, so the usual rules apply — float to integer
 truncates towards zero, and a narrowing conversion wraps.
 
----
-
+<!-- mdbook: page file="linear-algebra.md" -->
 ## Linear algebra
 
 Everything in `routines.linalg` accepts a `Matrix` or a `MatrixView` on either
@@ -1455,8 +1452,7 @@ extra overloads, because each of them transposes and over the complex field
 that transpose has to be a conjugate one. See
 [Complex elements](#complex-elements).
 
----
-
+<!-- mdbook: page file="simd.md" -->
 ## SIMD access
 
 `load[width](row, col)` reads a run of elements along a row, and returns them
@@ -1497,8 +1493,7 @@ Note that region assignment is spelled as a named method rather than
 would force the right-hand side to be a view carrying the *target's* own
 origin - making assignment from any other matrix inexpressible.
 
----
-
+<!-- mdbook: page file="numpy.md" -->
 ## NumPy interoperability
 
 ```mojo
@@ -1524,8 +1519,7 @@ need one to use Linamo on a NuMojo array, though — see
 [NuMojo interoperability](#numojo-interoperability), which borrows the array's
 buffer instead of copying it.
 
----
-
+<!-- mdbook: page file="numojo.md" -->
 ## NuMojo interoperability
 
 Linamo does not depend on NuMojo and ships no bridge, but it does not need one.
@@ -1675,8 +1669,7 @@ The narrow rule, then: **treat the NuMojo array as frozen in shape for as long
 as the view lives.** Read it, write through it, but do not resize it, and let
 the view die before the array does.
 
----
-
+<!-- mdbook: page file="errors.md" -->
 ## Errors
 
 Linamo raises Mojo `Error` values built by the constructors in
@@ -1717,8 +1710,7 @@ matter. Errors that can be caught at compile time — writing through a read-onl
 view, mismatched dtypes, a bad `axis` passed to `apply_along_axis` — are
 compile errors instead, and are not in this table.
 
----
-
+<!-- mdbook: page file="arbitrary-precision.md" -->
 ## Arbitrary-precision elements
 
 `Matrix` takes an element type, so `Matrix[BInt]`, `Matrix[Decimal]` and
@@ -1829,6 +1821,7 @@ pixi run decimo    # find decimo, or build it into temp/
 so running them is enough. Set `DECIMO_PATH=/path/to/decimo` to build against
 a local checkout instead --- the way to develop the two libraries together.
 
+<!-- mdbook: page file="complex.md" -->
 ## Complex elements
 
 `Matrix[la.CFloat64]` is an ordinary matrix of complex numbers. As with the
@@ -1954,6 +1947,7 @@ have an order. That is why elimination works where sorting does not.
 a complex element is two lanes wide and does not fit the one-lane assumption
 those make.
 
+<!-- mdbook: page file="static-matrix.md" -->
 ## StaticMatrix
 
 `StaticMatrix[T, num_rows, num_cols]` carries its shape in its type and stores
@@ -2005,8 +1999,8 @@ kernels, and `S2x2 + S3x3` --- which the compiler rejects today, because the
 shapes are in the type --- would become a runtime `ValueError`. Naming the hop
 is what keeps that check.
 
----
-
+<!-- mdbook: part title="Appendices" -->
+<!-- mdbook: page file="internals.md" -->
 ## Appendix A: how it works inside
 
 Nothing here is needed to use the library. It is here because the shape of the
@@ -2152,8 +2146,7 @@ compile time, so on other systems and for other element types none of this is
 compiled. Results can differ from the loops above in the last bits, because
 BLAS adds the products in a different order.
 
----
-
+<!-- mdbook: page file="not-here-yet.md" -->
 ## Appendix B: what is not here yet
 
 This manual documents what exists. The
