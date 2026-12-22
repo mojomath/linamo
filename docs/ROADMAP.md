@@ -4,7 +4,7 @@ Linamo development roadmap. Phases are prioritized for use as the linear
 algebra foundation of [stamojo](https://github.com/mojomath/stamojo) (a
 statistical modeling library, similar to statsmodels).
 
-Last reviewed: **2026-12-22**
+Last reviewed: **2026-12-24**
 
 - [Phase 0 — Core Types \& Basic Operations](#phase-0--core-types--basic-operations)
 - [Phase 1 — Matrix Fundamentals](#phase-1--matrix-fundamentals)
@@ -449,7 +449,7 @@ without them the opening moves of a session do not close.
 **Deferred, not yet scheduled.** Each of these only *adds* a signature, so
 shipping them later breaks nothing that 0.1.0 users will have written. Deferred
 from 0.1.0 on 2026-08-19; v0.2.0 and v0.3.0 were toolchain releases and did
-not take them up.
+not take them up, and v0.4.0 did not either.
 
 | Item                                                          | Module                | Status |
 | ------------------------------------------------------------- | --------------------- | ------ |
@@ -1338,3 +1338,7 @@ call site keeps it.
 |            | returns an `Optional`; a `for` loop ends on `StopIteration`;  |
 |            | an integer raised to a negative power aborts, so element-wise |
 |            | `pow` checks for it and raises. 808 tests, zero warnings.     |
+| 2026-12-24 | v0.4.0 prepared: the Mojo 1.3.0 release, with `svd`, the      |
+|            | statistics routines, `norm`, `randn`, `solve_lu`,             |
+|            | `issymmetric` and Accelerate `matmul` on macOS. The manual is |
+|            | online at linamo.mojo-lang.com.                               |

@@ -3,7 +3,7 @@ authors = ["The Linamo developers"]
 channels = ["https://conda.modular.com/max", "https://repo.prefix.dev/modular-community", "conda-forge"]
 name = "linamo"
 platforms = ["osx-arm64", "linux-64"]
-version = "0.3.0"
+version = "0.4.0"
 
 [tasks]
 # Make `decimo` available. Every task below depends on this: the matrix types

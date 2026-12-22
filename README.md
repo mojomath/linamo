@@ -2,7 +2,7 @@
 
 Linear algebra for Mojo, specialized for two-dimensional matrices.
 
-[![Version](https://img.shields.io/badge/version-v0.3.0-blue)](https://github.com/mojomath/linamo/releases/tag/v0.3.0)
+[![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/mojomath/linamo/releases/tag/v0.4.0)
 [![Mojo](https://img.shields.io/badge/mojo-1.3.0-orange)](https://docs.modular.com/mojo/manual/)
 [![pixi](https://img.shields.io/badge/pixi%20add-linamo-purple)](https://prefix.dev/channels/modular-community/packages/linamo)
 [![Manual](https://img.shields.io/badge/user%20manual-linamo.mojo--lang.com-green)](https://linamo.mojo-lang.com)
@@ -68,7 +68,7 @@ The initial goal is to support [Mojo Miji](https://mojo-lang.com/miji/) practice
 - Emphasize contiguous storage for 2D matrices, but also support non-contiguous views through strides.
 - Optimize core operations like matrix multiplication which makes this package a better tool if you want to only use 2D matrices.
 
-Linamo targets **Mojo 1.3.0**. The language is stable, but this package's own API is still moving quickly, so **pull requests are not accepted at this time**. If you have any suggestions, questions, or feedback, please feel free to open an [issue](https://github.com/mojomath/linamo/issues), start a [discussion](https://github.com/mojomath/linamo/discussions), or reach out on our [Discord channel](https://discord.gg/3rGH87uZTk). Thank you for your understanding!
+Linamo targets **Mojo 1.3.0**. The language is stable, but this package's own API is still moving quickly, so **pull requests are not accepted at this time**. If you have any suggestions, questions, or feedback, please feel free to open an [issue](https://github.com/mojomath/linamo/issues) or reach out on our [Discord channel](https://discord.gg/3rGH87uZTk). Thank you for your understanding!
 
 ## Install
 
@@ -89,7 +89,7 @@ pixi add linamo
 
 That brings in Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) as dependencies, and `import linamo as la` then works with no import path to set.
 
-Each Linamo release is pinned to one Mojo minor version: v0.3.0 needs Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0; the next release, v0.4.0, will need Mojo 1.3. pixi picks the one that matches the Mojo in your environment.
+Each Linamo release is pinned to one Mojo minor version: v0.4.0 needs Mojo 1.3, v0.3.0 Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0. pixi picks the one that matches the Mojo in your environment.
 
 ### From source
 

@@ -2,31 +2,35 @@
 
 This is a list of changes for the Linamo package.
 
-## Unreleased
+## 20261224 (v0.4.0)
 
-### ⭐️ New
+Linamo v0.4.0 updates the package to **Mojo v1.3.0** and adds `svd`,
+statistics, `norm`, `randn`, `solve_lu` and `issymmetric`. On macOS, `matmul`
+of floating-point matrices calls Accelerate.
+
+### ⭐️ New in v0.4.0
 
 1. **Statistics:** `mean`, `variance` (`var` is a Mojo keyword and thus cannot be used), `stddev`, `cov` and `corrcoef`, over floating-point, `Decimal`, `Dec128` and complex elements. `cov` and `corrcoef` take the columns as the variables; pass `rowvar=True` for NumPy's layout. `ddof` is keyword-only.
-1. **`norm`**: the Frobenius (`"fro"`, the default), `"1"`, `"-1"`, `"inf"` and `"-inf"` matrix norms, over every element type. A complex matrix has a real norm. The 2-norm and the nuclear norm need SVD and raise for now.
-1. **`randn`**: a matrix of normally distributed random values, standard normal by default, with optional `mean` and `stddev` of any scalar type. `seed` pins it as it pins `rand`.
+1. **`norm`**: the Frobenius (`"fro"`, the default), `"1"`, `"-1"`, `"inf"` and `"-inf"` matrix norms, over every numeric element type; `"fro"` needs a square root, so not integers or `BInt`. A complex matrix has a real norm. The 2-norm and the nuclear norm need SVD and raise for now.
+1. **`randn`**: a floating-point matrix of normally distributed random values, standard normal by default, with optional `mean` and `stddev` of any scalar type. `seed` pins it as it pins `rand`.
 1. **`svd`**: the singular value decomposition by one-sided Jacobi, over floating-point and complex elements. It returns `(U, S, Vh)` as `numpy.linalg.svd` does, with `S` a descending `List` of real values. `full_matrices` is keyword-only and defaults to `True`.
 1. **`solve_lu`**: solves Ax = b from `lu(A)`, passed as it comes, so one factorisation serves many right-hand sides.
 1. **`issymmetric`**: as SciPy's, exact by default or within `atol` / `rtol`. A complex matrix is compared with its plain transpose.
 
-### 🛠 Changed
+### 🛠 Changed in v0.4.0
 
 1. On macOS, `matmul` of `float32` and `float64` matrices calls Apple's Accelerate (`cblas_sgemm` / `cblas_dgemm`), about 3 to 8 times faster for `float64` and 6 to 15 times for `float32` on large dense matrices, and more on strided views. Results can differ from before in the last bits.
 1. `rand`'s `low` and `high` may be of any scalar type, e.g. `Float64` bounds for a `Float32` matrix. Before, they had to be of the element type. For an integer element type, `rand` raises `ValueError` if a bound is not a whole number the type can hold.
 1. `Complex.from_string` takes a `StringSpan`, as `Parsable.from_string` does in Decimo 0.17.0. Before, it took a `StringSlice`.
 1. Dependencies: Decimo `>=0.17.0,<0.18.0` and MAX `>=26.8.0,<26.9.0`.
 
-### 🛠 Fixed
+### 🛠 Fixed in v0.4.0
 
 1. `matmul` with a column-contiguous left operand (F-order, or an `n x 1` matrix) read and wrote a freed buffer in v0.1.0 and v0.2.0, giving wrong products and corrupting the heap ([#1](https://github.com/mojomath/linamo/issues/1)). v0.3.0 was not affected in practice; the buffer's lifetime is now explicit, and tests cover every layout pair.
 1. On a singular floating-point matrix, `solve`, `inv` and a negative `matrix_power` raise `ValueError` instead of returning infinities or NaN, and `lu` and `det` no longer give NaN on a zero column. Floating point now behaves as the other element types already did.
 1. NaN follows NumPy's rules: `min` and `max` return NaN, `argmin` and `argmax` return the position of the first NaN, and `sort`, `sort_inplace` and `argsort` put NaNs last. Before, the result depended on where the NaN stood.
 
-### 💔 Breaking
+### 💔 Breaking in v0.4.0
 
 1. `Complex.Inner` and `Complex.Real` are removed. Write `std.complex.ComplexScalar[d]` and `Scalar[d]` instead.
 1. `MatrixAxisIter.__has_next__` is removed. Mojo 1.3 ends a `for` loop when `__next__` raises `StopIteration`, which the iterator now does.

@@ -2899,7 +2899,7 @@ def _check_norm_ord(ord: String) raises:
             function="norm()",
             message="ord='"
             + ord
-            + "' needs the singular values, which Linamo does not compute yet.",
+            + "' is not supported yet. Take the singular values from `svd`.",
         )
     raise ValueError(
         function="norm()",
@@ -3122,8 +3122,8 @@ def norm[
 
     For an `n x 1` matrix (a column vector) these are the vector norms: "fro"
     is the Euclidean length, "1" the sum of absolute values and "inf" the
-    largest absolute value. The 2-norm and the nuclear norm, which need the
-    singular values, are not available yet.
+    largest absolute value. The 2-norm and the nuclear norm are not available
+    yet; take the singular values from `svd` for them.
 
     If the matrix holds a NaN, the result is NaN.
 

@@ -91,7 +91,7 @@ Linamo targets Mojo `1.3.0` and MAX `>=26.8.0`, and is published to the [modular
 pixi add linamo
 ```
 
-Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (the coming v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
+Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
 
 ```bash
 pixi install                # in the linamo checkout
@@ -370,11 +370,13 @@ taking `ref self`, so:
 
 ```console
 $ grep -rn "ref self," src/linamo/types/
-src/linamo/types/matrix.mojo:209:        ref self, row: Int, col: Int
-src/linamo/types/matrix.mojo:562:        ref self, x: Slice, y: Slice
+src/linamo/types/matrix.mojo:348:        ref self, row: Int, col: Int
+src/linamo/types/matrix.mojo:748:        ref self, x: Slice, y: Slice
 ```
 
 Two lines: element access, and `view_mut`. Both are named in the tables above.
+The private `_span(ref self)`, which both are built on, is the only other
+`ref self` in the directory.
 Anything else appearing there is a hole.
 
 ### Two things that are deliberately absent
@@ -806,9 +808,9 @@ a**-2  # inv(a) @ inv(a)
 ```
 
 `A` must be square, and a negative exponent additionally needs it to be
-invertible; both raise `ValueError` otherwise. On an arbitrary-precision
-element type a negative exponent always raises, because `inv` is defined over
-the SIMD element types only.
+invertible; both raise `ValueError` otherwise. A negative exponent works on
+the arbitrary-precision element types too, with the division each of them has;
+see [Arbitrary-precision elements](#arbitrary-precision-elements).
 
 ### Comparisons return masks
 
@@ -1262,7 +1264,7 @@ Shape and layout are readable at any time:
 These are methods, not fields. The underlying `_nrows`, `_ncols`, the two
 strides and `_data` are private, because they are one invariant bundle rather
 than five independent numbers: assigning to any one alone leaves a matrix that
-indexes outside its own buffer. Mojo 1.0 has no access control and no
+indexes outside its own buffer. Mojo has no access control and no
 properties, so the leading underscore is the marker and the parentheses are the
 cost of having one. Every accessor is `@always_inline`; the layer does not
 survive into the generated code.
