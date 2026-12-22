@@ -4,7 +4,7 @@ Linamo development roadmap. Phases are prioritized for use as the linear
 algebra foundation of [stamojo](https://github.com/mojomath/stamojo) (a
 statistical modeling library, similar to statsmodels).
 
-Last reviewed: **2026-10-27**
+Last reviewed: **2026-12-22**
 
 - [Phase 0 — Core Types \& Basic Operations](#phase-0--core-types--basic-operations)
 - [Phase 1 — Matrix Fundamentals](#phase-1--matrix-fundamentals)
@@ -1332,3 +1332,9 @@ call site keeps it.
 |            | keyword-only. Complex goes through one shared core with the   |
 |            | conjugating product as a parameter, as the pivot ranking does |
 |            | in `linalg`. 36 new tests, five against NumPy.                |
+| 2026-12-22 | Moved to Mojo 1.3.0, MAX 26.8, Decimo 0.17.0. A span of a     |
+|            | `List` now carries the list's interior origin, which `Matrix` |
+|            | and `MatrixView` rename to the buffer's origin; `find()`      |
+|            | returns an `Optional`; a `for` loop ends on `StopIteration`;  |
+|            | an integer raised to a negative power aborts, so element-wise |
+|            | `pow` checks for it and raises. 808 tests, zero warnings.     |

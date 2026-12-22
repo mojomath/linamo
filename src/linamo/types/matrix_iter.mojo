@@ -79,16 +79,18 @@ struct MatrixAxisIter[
         """Returns the number of lanes still to be yielded."""
         return self.lane_count() - self._index
 
-    def __has_next__(self) -> Bool:
-        """Returns True while lanes remain."""
-        return self.__len__() > 0
-
     def __iter__(self) -> Self:
         """Returns itself, so an iterator is usable directly in a `for` loop."""
         return self.copy()
 
-    def __next__(mut self) -> Self.Element:
-        """Yields the next lane as a view and advances the cursor."""
+    def __next__(mut self) raises StopIteration -> Self.Element:
+        """Yields the next lane as a view and advances the cursor.
+
+        Raises:
+            StopIteration: When every lane has been yielded.
+        """
+        if self._index >= self.lane_count():
+            raise StopIteration()
         # The cursor always counts up; `forward` only changes which lane an
         # index maps to, which keeps `__len__` direction-agnostic.
         var lane = self._index

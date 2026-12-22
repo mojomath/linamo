@@ -17,6 +17,8 @@ This is a list of changes for the Linamo package.
 
 1. On macOS, `matmul` of `float32` and `float64` matrices calls Apple's Accelerate (`cblas_sgemm` / `cblas_dgemm`), about 3 to 8 times faster for `float64` and 6 to 15 times for `float32` on large dense matrices, and more on strided views. Results can differ from before in the last bits.
 1. `rand`'s `low` and `high` may be of any scalar type, e.g. `Float64` bounds for a `Float32` matrix. Before, they had to be of the element type. For an integer element type, `rand` raises `ValueError` if a bound is not a whole number the type can hold.
+1. `Complex.from_string` takes a `StringSpan`, as `Parsable.from_string` does in Decimo 0.17.0. Before, it took a `StringSlice`.
+1. Dependencies: Decimo `>=0.17.0,<0.18.0` and MAX `>=26.8.0,<26.9.0`.
 
 ### 🛠 Fixed
 
@@ -27,6 +29,9 @@ This is a list of changes for the Linamo package.
 ### 💔 Breaking
 
 1. `Complex.Inner` and `Complex.Real` are removed. Write `std.complex.ComplexScalar[d]` and `Scalar[d]` instead.
+1. `MatrixAxisIter.__has_next__` is removed. Mojo 1.3 ends a `for` loop when `__next__` raises `StopIteration`, which the iterator now does.
+1. Element-wise `pow` of an integer matrix raises `ValueError` on a negative exponent, where Mojo 1.2 gave 0 and Mojo 1.3 aborts. `pow` with a scalar exponent is therefore a raising call.
+1. **Linamo requires Mojo v1.3.0.** Use v0.3.0 for Mojo v1.2.0.
 
 ## 20261025 (v0.3.0)
 

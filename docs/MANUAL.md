@@ -16,6 +16,8 @@ The per-symbol reference (every signature, parameter and raise) lives in the doc
 
 <!-- mdbook: skip -->
 
+This manual is also an online book at <https://linamo.mojo-lang.com>.
+
 - [Linamo User Manual](#linamo-user-manual)
   - [Getting started](#getting-started)
     - [The element type is a type](#the-element-type-is-a-type)
@@ -83,13 +85,13 @@ The per-symbol reference (every signature, parameter and raise) lives in the doc
 <!-- mdbook: page file="getting-started.md" -->
 ## Getting started
 
-Linamo targets Mojo `1.2.0` and MAX `>=26.7.0`, and is published to the [modular-community](https://prefix.dev/channels/modular-community/packages/linamo) channel. In a project that has that channel in its `pixi.toml`:
+Linamo targets Mojo `1.3.0` and MAX `>=26.8.0`, and is published to the [modular-community](https://prefix.dev/channels/modular-community/packages/linamo) channel. In a project that has that channel in its `pixi.toml`:
 
 ```bash
 pixi add linamo
 ```
 
-Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
+Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (the coming v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
 
 ```bash
 pixi install                # in the linamo checkout
@@ -630,7 +632,7 @@ than a long line does.
 An element with a long fractional part is trimmed rather than rounded:
 
 ```mojo
-print(la.from_string[la.BDec]("[[1.0]]") / la.from_string[la.BDec]("[[3.0]]"))
+print(la.from_string[la.BDec]("[[1.0]]") / la.BDec("3.0"))
 ```
 
 ```console
@@ -767,7 +769,8 @@ form of the like-named routine, taking the same operands:
 Each also takes a scalar: `a.pow(2.0)` squares every element, which is what
 `a ** 2.0` used to do. `a.mul(2.0)` and `a.div(2.0)` are the same operations
 as `a * 2.0` and `a / 2.0` and exist so the element-wise family reads as one
-set.
+set. An integer matrix raises `ValueError` on a negative power, which has no
+integer value; convert it with `astype` first.
 
 There is no `A / B` between two matrices. Division by a matrix is a solve
 under another name, and which side you are solving on is not something a
@@ -1697,8 +1700,7 @@ machine's directory layout.
 | `KeyError`          | a lookup fails                                    |
 
 These are constructor *functions* returning a plain `Error`, not distinct
-types, so catching is `except e:` and inspection is on the message. Mojo has no
-typed exceptions.
+types, so catching is `except e:` and inspection is on the message.
 
 `linamo/errors.mojo` re-exports them from `decimo.errors` rather than defining
 them, so the traceback format is Decimo's and the file and line in it are

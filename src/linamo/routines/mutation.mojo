@@ -244,7 +244,7 @@ def view_mut[
         A view of the region, writable exactly when `m` is.
     """
     return MatrixView(
-        buffer=Span(m._data),
+        buffer=m._span(),
         slice_x=x,
         slice_y=y,
         initial_nrows=m.nrows(),
@@ -305,7 +305,7 @@ def rows_mut[
     """
     return MatrixAxisIter[axis=0, forward=forward](
         MatrixView(
-            buffer=Span(m._data),
+            buffer=m._span(),
             nrows=m.nrows(),
             ncols=m.ncols(),
             row_stride=m.row_stride(),
@@ -331,7 +331,7 @@ def cols_mut[
     """
     return MatrixAxisIter[axis=1, forward=forward](
         MatrixView(
-            buffer=Span(m._data),
+            buffer=m._span(),
             nrows=m.nrows(),
             ncols=m.ncols(),
             row_stride=m.row_stride(),

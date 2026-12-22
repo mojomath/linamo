@@ -285,7 +285,7 @@ struct Complex[d: DType](
     # ===-----------------------------------------------------------------===#
 
     @staticmethod
-    def from_string(value: StringSlice) raises -> Self:
+    def from_string(value: StringSpan) raises -> Self:
         """Parses a complex literal written as `a+bi`.
 
         The spelling `write_to` produces, so `from_string(String(z))` returns

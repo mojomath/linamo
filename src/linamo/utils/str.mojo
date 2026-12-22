@@ -48,7 +48,8 @@ def element_type_name[T: AnyType]() -> String:
         # is neither (`Complex`). The useful name is in between, so it is cut
         # here: the module path is everything up to the last `.` that precedes
         # the parameter list, and dropping it leaves the parameters intact.
-        comptime bracket = full.find("[")
-        comptime head_end = bracket if bracket != -1 else full.byte_length()
-        comptime dot = String(full[byte=0:head_end]).rfind(".")
-        return String(full[byte = dot + 1 :]).replace("DType.", "")
+        comptime head_end = full.find("[").or_else(full.byte_length())
+        comptime name_start = (
+            String(full[byte=0:head_end]).rfind(".").or_else(-1) + 1
+        )
+        return String(full[byte=name_start:]).replace("DType.", "")

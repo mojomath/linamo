@@ -181,7 +181,9 @@ struct MatrixView[
         Args:
             m: The matrix to view.
         """
-        self._data = Span(m._data).as_imm()
+        self._data = rebind[Span[E, ImmOrigin(origin_of(m._data))]](
+            Span(m._data).as_imm()
+        )
         self._nrows = m.nrows()
         self._ncols = m.ncols()
         self._row_stride = m.row_stride()
@@ -700,7 +702,7 @@ struct MatrixView[
 
     def pow[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Raises every element to a scalar power."""

@@ -279,7 +279,9 @@ def resize[
     `Span` inside every live view of it --- and Mojo 1.0 will not catch that,
     because the reallocation is not a call site the borrow checker inspects.
     The buffer of an existing matrix is fixed at construction; use the returned
-    matrix instead, `a = resize(a, m, n)` if the old one is not needed.
+    matrix instead, `a = resize(a, m, n)` if the old one is not needed. That
+    assignment frees the old buffer, so no view of `a` taken before it may be
+    used after it; the compiler does not catch this either.
 
     Parameters:
         dtype: The data type of the matrix elements.

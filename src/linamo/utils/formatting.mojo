@@ -79,9 +79,9 @@ def display_width[o: Origin[mut=False], //](text: StringSpan[o]) -> Int:
 def _dot(cell: String) -> Int:
     """Returns the byte offset of the decimal point, or the length if none."""
     var found = cell.find(".")
-    if found < 0:
+    if not found:
         return cell.byte_length()
-    return found
+    return found.value()
 
 
 def trim_fraction(var cell: String) -> String:
@@ -99,9 +99,10 @@ def trim_fraction(var cell: String) -> String:
     Returns:
         The text to lay out in the grid.
     """
-    var dot = cell.find(".")
-    if dot < 0:
+    var found = cell.find(".")
+    if not found:
         return cell^
+    var dot = found.value()
     var fraction = cell[byte = dot + 1 :]
     if not fraction.is_ascii_digit():
         return cell^

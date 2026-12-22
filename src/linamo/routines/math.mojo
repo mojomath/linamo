@@ -249,7 +249,7 @@ def _blas_operand(
     its leading dimension. Rows that are contiguous are read as they are;
     contiguous columns are read as the rows of the transpose.
     """
-    comptime int32_max = Int(Int32.MAX)
+    comptime int32_max = Int(Int32.max)
     if col_stride == 1 and ncols <= row_stride <= int32_max and row_stride > 0:
         return (True, _CBLAS_NO_TRANS, Int32(row_stride))
     if row_stride == 1 and nrows <= col_stride <= int32_max and col_stride > 0:
@@ -297,7 +297,7 @@ def _matmul_accelerate[
     comptime gemm_name = (
         "cblas_dgemm" if dtype == DType.float64 else "cblas_sgemm"
     )
-    comptime int32_max = Int(Int32.MAX)
+    comptime int32_max = Int(Int32.max)
     var M = a.nrows()
     var N = b.ncols()
     var K = a.ncols()
@@ -308,7 +308,7 @@ def _matmul_accelerate[
 
     var op_a = _blas_operand(a.row_stride(), a.col_stride(), M, K)
     var op_b = _blas_operand(b.row_stride(), b.col_stride(), K, N)
-    comptime Ptr = Pointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime Ptr = Pointer[Scalar[dtype], ImmAnyOrigin]
     var a_ptr = rebind[Ptr](a._data.unsafe_ptr().unsafe_offset(a.offset()))
     var b_ptr = rebind[Ptr](b._data.unsafe_ptr().unsafe_offset(b.offset()))
     # Stay empty unless an operand has to be copied. They must outlive the
@@ -1071,6 +1071,21 @@ def mod[
 # --------------------------------------------------------------------------- #
 # pow
 # --------------------------------------------------------------------------- #
+# An integer raised to a negative power has no integer value. Mojo aborts the
+# process on it (since 1.3; before, it returned 0), and an abort cannot be
+# caught, so the exponents of an integer matrix are checked first and a
+# negative one raises. Floating-point powers need no check.
+
+
+def _raise_negative_integer_power(function: String) raises:
+    """Raises the error for an integer raised to a negative power."""
+    raise ValueError(
+        function=function,
+        message=(
+            "An integer matrix cannot be raised to a negative power. Convert"
+            " it with `astype` to a floating-point type first."
+        ),
+    )
 
 
 def pow[
@@ -1079,7 +1094,17 @@ def pow[
     a: MatrixView[Scalar[dtype], origin_a],
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise exponentiation of two matrices or views."""
+    """Element-wise exponentiation of two matrices or views.
+
+    Raises:
+        ValueError: If the shapes differ, or if the element type is an integer
+            and an exponent is negative.
+    """
+    comptime if dtype.is_integral() and dtype.is_signed():
+        for i in range(b.nrows()):
+            for j in range(b.ncols()):
+                if b[i, j] < 0:
+                    _raise_negative_integer_power("pow()")
     return _elementwise_view[func=Scalar[dtype].__pow__](a, b)
 
 
@@ -1111,10 +1136,18 @@ def scalar_mod[
 
 def scalar_pow[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
-    """Raises every element of a matrix view to a scalar power."""
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises -> Matrix[Scalar[dtype]]:
+    """Raises every element of a matrix view to a scalar power.
+
+    Raises:
+        ValueError: If the element type is an integer and the power is
+            negative.
+    """
+    comptime if dtype.is_integral() and dtype.is_signed():
+        if scalar < 0:
+            _raise_negative_integer_power("scalar_pow()")
     return _scalar_elementwise_view[func=Scalar[dtype].__pow__](mat, scalar)
 
 

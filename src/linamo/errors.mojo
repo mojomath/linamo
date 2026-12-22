@@ -12,9 +12,8 @@ so `call_location()` still resolves to the Linamo file and line that raised,
 not to this module.
 
 The six below are the kinds the manual's error table promises. They are
-constructor *functions* returning a plain `Error`, not distinct types --- Mojo
-has no typed exceptions, so catching is `except e:` and inspection is on the
-message.
+constructor *functions* returning a plain `Error`, not distinct types, so
+catching is `except e:` and inspection is on the message.
 """
 
 from decimo.errors import (

@@ -101,8 +101,8 @@ def rand[
         for k in range(size):
             data[k] = Scalar[dtype](random_float64(lo, hi))
     else:
-        var smallest = Float64(Scalar[dtype].MIN)
-        var largest = Float64(Scalar[dtype].MAX)
+        var smallest = Float64(Scalar[dtype].min)
+        var largest = Float64(Scalar[dtype].max)
         for bound in [lo, hi]:
             if bound != floor(bound) or bound < smallest or bound > largest:
                 raise ValueError(
@@ -114,9 +114,9 @@ def rand[
                             " elements, `low` and `high` must be whole numbers"
                             " from "
                         ),
-                        Scalar[dtype].MIN,
+                        Scalar[dtype].min,
                         " to ",
-                        Scalar[dtype].MAX,
+                        Scalar[dtype].max,
                         ", got low=",
                         low,
                         ", high=",

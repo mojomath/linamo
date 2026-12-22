@@ -249,6 +249,26 @@ def test_pow_elementwise_method() raises:
     testing.assert_equal(c[1, 1], 1.0)
 
 
+def test_pow_of_an_integer_matrix() raises:
+    """An integer power works; a negative one raises instead of aborting."""
+    var a = la.matrix[Int64]([[2, 3], [4, 5]])
+    testing.assert_equal(a.pow(3)[1, 0], 64)
+    testing.assert_equal(a.pow(0)[0, 1], 1)
+    with testing.assert_raises(contains="negative power"):
+        _ = a.pow(-1)
+    var e = la.matrix[Int64]([[1, 2], [-1, 0]])
+    with testing.assert_raises(contains="negative power"):
+        _ = a.pow(e)
+    with testing.assert_raises(contains="negative power"):
+        _ = a[:, :].pow(-2)
+    # A float matrix takes a negative power as it always did.
+    var f = la.matrix[Float64]([[2.0, 4.0]])
+    testing.assert_equal(f.pow(-1.0)[0, 1], 0.25)
+    # An unsigned exponent cannot be negative, so nothing is checked.
+    var u = la.matrix[UInt8]([[2, 3]])
+    testing.assert_equal(u.pow(2)[0, 1], 9)
+
+
 def test_pow_is_repeated_multiplication() raises:
     """`a ** 3` is `a @ a @ a`, not each element cubed."""
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])

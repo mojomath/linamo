@@ -105,10 +105,31 @@ struct Matrix[T: Copyable & Deinitable](
     # ===--------------------------------------------------------------------===#
     # Retrieve attributes
     # ===--------------------------------------------------------------------===#
+    # [Mojo Miji]
+    # Since Mojo 1.3 a span of a `List` carries the list's *interior* origin,
+    # `self._data["element"]`, and not the origin of the list itself. Linamo's
+    # views, iterators and element references are all typed over
+    # `origin_of(self._data)`, so the span is renamed to that origin here, and
+    # once more where `MatrixView` is built from a matrix. Nothing is lost
+    # against Mojo 1.2, which gave the span this origin in the first place.
+    #
+    # What is not gained is the check the interior origin brings: with it, the
+    # compiler rejects a view that is used after its matrix was reassigned,
+    # as in `var v = m[0:2, :]` followed by `m = resize(m, 300, 300)`, which
+    # compiles here and leaves `v` pointing at freed memory. The price would
+    # be that any in-place change to the matrix, `m += 1.0` say, is rejected
+    # too while a view of it is alive.
+    @always_inline
+    def _span(ref self) -> Span[Self.ElementType, origin_of(self._data)]:
+        """Returns the buffer as a span over the origin of the buffer."""
+        return rebind[Span[Self.ElementType, origin_of(self._data)]](
+            Span(self._data)
+        )
+
     @always_inline
     def data(self) -> Span[Self.ElementType, origin_of(self._data)]:
         """Returns the underlying data of the matrix."""
-        return Span(self._data)
+        return self._span()
 
     @always_inline
     def nrows(self) -> Int:
@@ -346,9 +367,11 @@ struct Matrix[T: Copyable & Deinitable](
                 ),
                 message="Index out of bounds.",
             )
-        return self._data.unsafe_ptr().unsafe_offset(
-            row * self._row_stride + col * self._col_stride
-        )[]
+        return (
+            self._span()
+            .unsafe_ptr()
+            .unsafe_offset(row * self._row_stride + col * self._col_stride)[]
+        )
 
     # [Mojo Miji]
     # When you pass `Self.T` and `origin_of(self)` as parameters to the
@@ -381,7 +404,7 @@ struct Matrix[T: Copyable & Deinitable](
     ) raises -> MatrixView[T=Self.T, origin=origin_of(self._data)]:
         """Gets a read-only view of the specified rows and columns."""
         return MatrixView(
-            buffer=self._data,
+            buffer=self._span(),
             slice_x=x,
             slice_y=y,
             initial_nrows=self._nrows,
@@ -429,7 +452,7 @@ struct Matrix[T: Copyable & Deinitable](
         `linamo.routines.mutation`.
         """
         return MatrixView(
-            buffer=Span(self._data),
+            buffer=self._span(),
             nrows=self._nrows,
             ncols=self._ncols,
             row_stride=self._row_stride,
@@ -1006,7 +1029,7 @@ struct Matrix[T: Copyable & Deinitable](
 
     def pow[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Raises every element to a scalar power."""
