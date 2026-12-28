@@ -14,7 +14,7 @@
 #   1. `DECIMO_PATH=/path/to/decimo` --- a working copy, for developing the two
 #      libraries together. This is the path to use while a decimo change is
 #      still uncommitted.
-#   2. The conda package `decimo` from the modular-community channel. This is
+#   2. The conda package `decimo` from the Mojo Forge channel. This is
 #      the normal source: `decimo >=0.17.0` is a workspace dependency. v0.13.0
 #      is the release that first carried `decimo.Numeric`, `decimo.Parsable`
 #      and `decimo.errors`; 0.14.0 removed the `Integer` alias and retyped
