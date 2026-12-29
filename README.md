@@ -4,7 +4,7 @@ Linear algebra for Mojo, specialized for two-dimensional matrices.
 
 [![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/mojomath/linamo/releases/tag/v0.4.0)
 [![Mojo](https://img.shields.io/badge/mojo-1.3.0-orange)](https://docs.modular.com/mojo/manual/)
-[![pixi](https://img.shields.io/badge/pixi%20add-linamo-purple)](https://prefix.dev/channels/modular-community/packages/linamo)
+[![pixi](https://img.shields.io/badge/pixi%20add-linamo-purple)](https://prefix.dev/channels/mojo-forge/packages/linamo)
 [![Manual](https://img.shields.io/badge/user%20manual-linamo.mojo--lang.com-green)](https://linamo.mojo-lang.com)
 [![CI](https://img.shields.io/github/actions/workflow/status/mojomath/linamo/run_tests.yaml?branch=main&label=tests)](https://github.com/mojomath/linamo/actions/workflows/run_tests.yaml)
 
@@ -72,15 +72,11 @@ Linamo targets **Mojo 1.3.0**. The language is stable, but this package's own AP
 
 ## Install
 
-Linamo is published to the [modular-community](https://prefix.dev/channels/modular-community/packages/linamo) channel. Add the channel to your `pixi.toml` and add the package:
+Linamo is published to [Mojo Forge](https://forge.mojolang.org), a package channel for Mojo. Add it at the end of the `channels` list in your `pixi.toml`, then add the package:
 
 ```toml
 [workspace]
-channels = [
-    "https://conda.modular.com/max",
-    "https://repo.prefix.dev/modular-community",
-    "conda-forge",
-]
+channels = ["https://conda.modular.com/max", "conda-forge", "https://forge.mojolang.org"]
 ```
 
 ```bash
@@ -89,7 +85,7 @@ pixi add linamo
 
 That brings in Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) as dependencies, and `import linamo as la` then works with no import path to set.
 
-Each Linamo release is pinned to one Mojo minor version: v0.4.0 needs Mojo 1.3, v0.3.0 Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0. pixi picks the one that matches the Mojo in your environment.
+Each Linamo release is pinned to one Mojo minor version: v0.4.0 needs Mojo 1.3, v0.3.0 Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0. pixi picks the one that matches the Mojo in your environment. Mojo Forge has v0.4.0 and later; for an earlier release, add the channel `https://repo.prefix.dev/modular-community` instead.
 
 ### From source
 
@@ -322,7 +318,7 @@ linamo
 │   │   ├── statistics.mojo      # sum, cumsum, mean, variance, stddev, cov, corrcoef
 │   │   ├── random.mojo          # rand, randn, seed
 │   │   ├── numpy_interop.mojo   # from_numpy, to_numpy
-│   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, solve_lu, inv, lstsq, svd, norm, issymmetric
+│   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, solve_lu, inv, lstsq, svd, norm, issymmetric, cond, matrix_rank, pinv
 │   ├── traits/
 │   │   ├── matrix_like.mojo     # MatrixLike trait
 │   │   └── conjugable.mojo      # Conjugable trait, behind conj_transpose

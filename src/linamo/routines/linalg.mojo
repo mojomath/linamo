@@ -2,7 +2,7 @@
 Defines linear algebra routines for matrices.
 """
 
-from std.math import isfinite, sqrt
+from std.math import inf, isfinite, sqrt
 from std.utils.numerics import FPUtils, max_finite
 
 from decimo import BigInt, Numeric, Rootable
@@ -2118,9 +2118,10 @@ def _negligible[dtype: DType]() -> Scalar[dtype]:
     into [1, 2), a column below it is smaller than the largest by more than
     the square root of the whole floating-point range (1e-154 in float64), and
     its squared norm is subnormal or zero, too inexact to steer a rotation.
-    Such a column is left alone and reported with its computed norm, an
-    absolute error far below one unit of roundoff of the largest singular
-    value.
+    Such a column is left alone and reported with its norm, which is taken
+    from its entries divided by the largest of them, so that the squares do
+    not underflow. The absolute error is far below one unit of roundoff of
+    the largest singular value.
 
     Parameters:
         dtype: The dtype of the elements.
@@ -2278,6 +2279,18 @@ def _svd_real_core[
         for i in range(rows):
             s += w[j * rows + i] * w[j * rows + i]
         norms[j] = sqrt(s)
+        if s < sqrt(negligible):
+            # The squares are near or below the underflow threshold, so sum
+            # them after dividing by the largest entry.
+            var largest = Scalar[dtype](0)
+            for i in range(rows):
+                largest = max(largest, abs(w[j * rows + i]))
+            if largest > 0:
+                var scaled = Scalar[dtype](0)
+                for i in range(rows):
+                    var x = w[j * rows + i] / largest
+                    scaled += x * x
+                norms[j] = largest * sqrt(scaled)
     var order = _descending_order(norms)
     var least_norm = sqrt(negligible)
 
@@ -2503,6 +2516,21 @@ def _svd_complex_core[
             var k = j * rows + i
             s += wr[k] * wr[k] + wi[k] * wi[k]
         norms[j] = sqrt(s)
+        if s < sqrt(negligible):
+            # The squares are near or below the underflow threshold, so sum
+            # them after dividing by the largest component.
+            var largest = Scalar[d](0)
+            for i in range(rows):
+                var k = j * rows + i
+                largest = max(largest, max(abs(wr[k]), abs(wi[k])))
+            if largest > 0:
+                var scaled = Scalar[d](0)
+                for i in range(rows):
+                    var k = j * rows + i
+                    var x = wr[k] / largest
+                    var y = wi[k] / largest
+                    scaled += x * x + y * y
+                norms[j] = largest * sqrt(scaled)
     var order = _descending_order(norms)
     var least_norm = sqrt(negligible)
 
@@ -2559,7 +2587,9 @@ def svd[
     done when every pair of columns has a cosine below `sqrt(m) * eps`; if
     that takes more than 30 sweeps it raises, as NumPy does. The input is
     scaled by a power of two first, so entries of any finite magnitude are
-    safe.
+    safe. An entry smaller than the largest by more than the range of the
+    dtype (about 1e-308 in float64) is lost in that scaling, and a singular
+    value that small comes back as zero.
 
     The element type must be floating-point: the method takes square roots,
     and an integer matrix would be truncated. Integer dtypes are refused at
@@ -2890,23 +2920,59 @@ def _check_norm_ord(ord: String) raises:
         ord: The order passed to `norm`.
 
     Raises:
-        ValueError: If `ord` is not one of "fro", "1", "-1", "inf" and "-inf".
+        ValueError: If `ord` is not one of "fro", "nuc", "1", "-1", "2", "-2",
+            "inf" and "-inf".
     """
-    if ord in ("fro", "1", "-1", "inf", "-inf"):
+    if ord in ("fro", "nuc", "1", "-1", "2", "-2", "inf", "-inf"):
         return
-    if ord in ("2", "-2", "nuc"):
-        raise ValueError(
-            function="norm()",
-            message="ord='"
-            + ord
-            + "' is not supported yet. Take the singular values from `svd`.",
-        )
     raise ValueError(
         function="norm()",
-        message="ord must be one of 'fro', '1', '-1', 'inf' and '-inf', not '"
+        message=(
+            "ord must be one of 'fro', 'nuc', '1', '-1', '2', '-2', 'inf' and"
+            " '-inf', not '"
+        )
         + ord
         + "'.",
     )
+
+
+def _norm_singular[
+    dtype: DType
+](values: List[Scalar[dtype]], ord: String) raises -> Scalar[dtype]:
+    """Computes a "2", "-2" or "nuc" norm from the singular values.
+
+    Parameters:
+        dtype: The dtype of the singular values.
+
+    Args:
+        values: The singular values, in descending order.
+        ord: The order, one of "2", "-2" and "nuc".
+
+    Returns:
+        The largest singular value for "2", the smallest for "-2" and their
+        sum for "nuc".
+
+    Raises:
+        ValueError: If the smallest is wanted and there are none. The largest
+            of none and the sum of none are 0, as for the "1" and "inf" norms.
+    """
+    var count = len(values)
+    if ord == "nuc":
+        var total = Scalar[dtype](0)
+        for i in range(count):
+            total += values[i]
+        return total
+    if count == 0:
+        if ord == "2":
+            return Scalar[dtype](0)
+        raise ValueError(
+            function="norm()",
+            message=(
+                "ord='-2' takes the smallest singular value, and the matrix"
+                " has none."
+            ),
+        )
+    return values[0] if ord == "2" else values[count - 1]
 
 
 def _norm_lanes(
@@ -3120,10 +3186,15 @@ def norm[
     - "inf": the largest row sum of absolute values.
     - "-inf": the smallest row sum of absolute values.
 
+    - "2": the largest singular value, the spectral norm.
+    - "-2": the smallest singular value.
+    - "nuc": the nuclear norm, the sum of the singular values.
+
     For an `n x 1` matrix (a column vector) these are the vector norms: "fro"
-    is the Euclidean length, "1" the sum of absolute values and "inf" the
-    largest absolute value. The 2-norm and the nuclear norm are not available
-    yet; take the singular values from `svd` for them.
+    and "2" are the Euclidean length, "1" the sum of absolute values and "inf"
+    the largest absolute value.
+
+    "2", "-2" and "nuc" call `svd`, so they cost far more than the others.
 
     If the matrix holds a NaN, the result is NaN.
 
@@ -3139,23 +3210,32 @@ def norm[
         The norm, of the same type as the elements.
 
     Raises:
-        ValueError: If `ord` is not one of the names above, if `ord` is "fro"
-            and the dtype is not floating-point (the square root would
-            truncate), or if `ord` is "-1" or "-inf" and the matrix has no
-            columns or rows.
+        ValueError: If `ord` is not one of the names above, if `ord` is
+            "fro", "2", "-2" or "nuc" and the dtype is not floating-point (the
+            square root would truncate), if `ord` is "-1", "-2" or "-inf" and
+            the matrix has no columns or rows, or if `ord` is "2", "-2" or
+            "nuc" and the matrix holds an infinity or `svd` does not converge.
     """
     comptime assert dtype != DType.bool, "A boolean matrix has no norm."
     _check_norm_ord(ord)
     comptime if not dtype.is_floating_point():
-        if ord == "fro":
+        if ord in ("fro", "2", "-2", "nuc"):
             raise ValueError(
                 function="norm()",
-                message=(
-                    "ord='fro' needs a floating-point element type: an"
-                    " integer square root truncates. Convert first, e.g."
-                    " `m.astype[DType.float64]()`."
-                ),
+                message="ord='"
+                + ord
+                + "' needs a floating-point element type: an integer square"
+                " root truncates. Convert first, e.g."
+                " `m.astype[DType.float64]()`.",
             )
+    else:
+        if ord in ("2", "-2", "nuc"):
+            for i in range(view.nrows()):
+                for j in range(view.ncols()):
+                    if view[i, j] != view[i, j]:
+                        return view[i, j]
+            var usv = svd(view, full_matrices=False)
+            return _norm_singular[dtype](usv[1], ord)
     return _norm_scalar[
         size=_abs_scalar[dtype], squared_size=_square_scalar[dtype]
     ](view, ord)
@@ -3184,10 +3264,20 @@ def norm[
     Raises:
         ValueError: If `ord` is not one of the names the floating-point
             overload lists, if `ord` is "fro" and the elements are `BInt`
-            (its square root truncates), or if `ord` is "-1" or "-inf" and
-            the matrix has no columns or rows.
+            (its square root truncates), if `ord` is "2", "-2" or "nuc"
+            (`svd` is defined over floating-point and complex elements
+            only), or if `ord` is "-1" or "-inf" and the matrix has no
+            columns or rows.
     """
     _check_norm_ord(ord)
+    if ord in ("2", "-2", "nuc"):
+        raise ValueError(
+            function="norm()",
+            message="ord='"
+            + ord
+            + "' needs the singular values, and `svd` is defined over"
+            " floating-point and complex elements only.",
+        )
     comptime if T == BigInt:
         if ord == "fro":
             raise ValueError(
@@ -3223,10 +3313,396 @@ def norm[
 
     Raises:
         ValueError: If `ord` is not one of the names the floating-point
-            overload lists, or if `ord` is "-1" or "-inf" and the matrix has
-            no columns or rows.
+            overload lists, if `ord` is "-1", "-2" or "-inf" and the matrix
+            has no columns or rows, or if `ord` is "2", "-2" or "nuc" and the
+            matrix holds an infinity or `svd` does not converge.
     """
     _check_norm_ord(ord)
+    if ord in ("2", "-2", "nuc"):
+        for i in range(view.nrows()):
+            for j in range(view.ncols()):
+                var size = _abs_complex[d](view[i, j])
+                if size != size:
+                    return size
+        var usv = svd(view, full_matrices=False)
+        return _norm_singular[d](usv[1], ord)
     return _norm_scalar[size=_abs_complex[d], squared_size=_square_complex[d]](
         view, ord
+    )
+
+
+# ===---------------------------------------------------------------------- ===#
+# Routines on the singular values
+# ===---------------------------------------------------------------------- ===#
+# `cond` and `matrix_rank` read the singular values that `svd` returns, and
+# `pinv` puts the factors back together with the singular values inverted.
+# Like `svd`, they are defined over floating-point and complex elements only.
+
+
+def _machine_epsilon[dtype: DType]() -> Scalar[dtype]:
+    """Returns the gap between 1 and the next floating-point number.
+
+    This is `2^-p` for a `p`-bit fraction: NumPy's `finfo(dtype).eps` and
+    LAPACK's `dlamch('P')`.
+
+    Parameters:
+        dtype: The floating-point dtype.
+
+    Returns:
+        The machine epsilon of `dtype`.
+    """
+    comptime epsilon = Scalar[dtype](1) / Scalar[dtype](
+        1 << FPUtils[dtype].mantissa_width()
+    )
+    return epsilon
+
+
+def _cond_from_singular[
+    dtype: DType
+](values: List[Scalar[dtype]]) raises -> Scalar[dtype]:
+    """Computes the 2-norm condition number from the singular values.
+
+    Parameters:
+        dtype: The dtype of the singular values.
+
+    Args:
+        values: The singular values, in descending order.
+
+    Returns:
+        The largest singular value over the smallest, or infinity if the
+        smallest is zero.
+
+    Raises:
+        ValueError: If there are no singular values.
+    """
+    var count = len(values)
+    if count == 0:
+        raise ValueError(
+            function="cond()",
+            message="The condition number of an empty matrix is not defined.",
+        )
+    var smallest = values[count - 1]
+    if smallest == 0:
+        return inf[dtype]()
+    return values[0] / smallest
+
+
+def cond[
+    dtype: DType, origin: Origin, //
+](view: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
+    """Computes the condition number of a matrix in the 2-norm.
+
+    This is the largest singular value over the smallest, as
+    `numpy.linalg.cond` gives by default. It is 1 for an orthogonal matrix,
+    large for a matrix that is close to singular, and infinity when the
+    smallest singular value is exactly zero. A matrix that is singular on
+    paper often has a smallest singular value of rounding size, and then a
+    condition number of about `1 / eps` or more. The matrix need not be square.
+
+    As a rule of thumb, solving `A x = b` loses about `log10(cond(A))`
+    decimal digits.
+
+    If the matrix holds a NaN, the result is NaN.
+
+    Parameters:
+        dtype: The dtype of the matrix elements. Must be floating-point.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to measure.
+
+    Returns:
+        The condition number, of the same type as the elements.
+
+    Raises:
+        ValueError: If the matrix is empty or holds an infinity, or if `svd`
+            does not converge.
+    """
+    comptime assert dtype.is_floating_point(), (
+        "cond needs a floating-point element type: it calls svd. Convert"
+        " first, e.g. `m.astype[DType.float64]()`."
+    )
+    for i in range(view.nrows()):
+        for j in range(view.ncols()):
+            if view[i, j] != view[i, j]:
+                return view[i, j]
+    var usv = svd(view, full_matrices=False)
+    return _cond_from_singular[dtype](usv[1])
+
+
+def cond[
+    d: DType, origin: Origin, //
+](view: MatrixView[Complex[d], origin]) raises -> Scalar[d]:
+    """Computes the condition number of a complex matrix in the 2-norm.
+
+    It is defined as in the floating-point overload and is a real number.
+
+    Parameters:
+        d: The component dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to measure.
+
+    Returns:
+        The condition number, a real number of the component dtype.
+
+    Raises:
+        ValueError: If the matrix is empty or holds an infinity, or if `svd`
+            does not converge.
+    """
+    for i in range(view.nrows()):
+        for j in range(view.ncols()):
+            var size = _abs_complex[d](view[i, j])
+            if size != size:
+                return size
+    var usv = svd(view, full_matrices=False)
+    return _cond_from_singular[d](usv[1])
+
+
+def _rank_from_singular[
+    dtype: DType
+](
+    values: List[Scalar[dtype]],
+    tol: Optional[Scalar[dtype]],
+    larger_dimension: Int,
+) -> Int:
+    """Counts the singular values above a threshold.
+
+    Parameters:
+        dtype: The dtype of the singular values.
+
+    Args:
+        values: The singular values, in descending order.
+        tol: The threshold, or `None` for the default.
+        larger_dimension: The larger of the numbers of rows and columns.
+
+    Returns:
+        The number of singular values greater than `tol`. The default `tol`
+        is the largest singular value times `larger_dimension` times the
+        machine epsilon, as in `numpy.linalg.matrix_rank`.
+    """
+    var count = len(values)
+    if count == 0:
+        return 0
+    # The two small factors first: `values[0] * larger_dimension` can
+    # overflow.
+    var threshold = values[0] * (
+        Scalar[dtype](larger_dimension) * _machine_epsilon[dtype]()
+    )
+    if tol:
+        threshold = tol.value()
+    var rank = 0
+    for i in range(count):
+        if values[i] > threshold:
+            rank += 1
+    return rank
+
+
+def matrix_rank[
+    dtype: DType, origin: Origin, //
+](
+    view: MatrixView[Scalar[dtype], origin],
+    *,
+    tol: Optional[Scalar[dtype]] = None,
+) raises -> Int:
+    """Computes the rank of a matrix from its singular values.
+
+    The rank is the number of singular values greater than `tol`. By
+    default `tol` is `S[0] * max(m, n) * eps`, where `S[0]` is the largest
+    singular value and `eps` the machine epsilon of the dtype, as in
+    `numpy.linalg.matrix_rank`. A singular value below that cannot be told
+    from rounding error.
+
+    An empty matrix has rank 0.
+
+    Parameters:
+        dtype: The dtype of the matrix elements. Must be floating-point.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to measure.
+        tol: The threshold below which a singular value counts as zero.
+
+    Returns:
+        The rank, between 0 and `min(m, n)`.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if `svd`
+            does not converge.
+    """
+    comptime assert dtype.is_floating_point(), (
+        "matrix_rank needs a floating-point element type: it calls svd."
+        " Convert first, e.g. `m.astype[DType.float64]()`."
+    )
+    var usv = svd(view, full_matrices=False)
+    return _rank_from_singular[dtype](
+        usv[1], tol, max(view.nrows(), view.ncols())
+    )
+
+
+def matrix_rank[
+    d: DType, origin: Origin, //
+](
+    view: MatrixView[Complex[d], origin],
+    *,
+    tol: Optional[Scalar[d]] = None,
+) raises -> Int:
+    """Computes the rank of a complex matrix from its singular values.
+
+    It is defined as in the floating-point overload; `tol` is a real number.
+
+    Parameters:
+        d: The component dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The matrix or view to measure.
+        tol: The threshold below which a singular value counts as zero.
+
+    Returns:
+        The rank, between 0 and `min(m, n)`.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if `svd`
+            does not converge.
+    """
+    var usv = svd(view, full_matrices=False)
+    return _rank_from_singular[d](usv[1], tol, max(view.nrows(), view.ncols()))
+
+
+def _pinv_cutoff[
+    dtype: DType
+](
+    values: List[Scalar[dtype]],
+    rcond: Optional[Scalar[dtype]],
+    larger_dimension: Int,
+) -> Scalar[dtype]:
+    """Returns the size a singular value must exceed for `pinv` to invert it.
+
+    Parameters:
+        dtype: The dtype of the singular values.
+
+    Args:
+        values: The singular values, in descending order.
+        rcond: The cutoff relative to the largest singular value, or `None`
+            for the default, `larger_dimension` times the machine epsilon.
+        larger_dimension: The larger of the numbers of rows and columns.
+
+    Returns:
+        `rcond` times the largest singular value, or 0 if there are none.
+    """
+    if len(values) == 0:
+        return Scalar[dtype](0)
+    var relative = Scalar[dtype](larger_dimension) * _machine_epsilon[dtype]()
+    if rcond:
+        relative = rcond.value()
+    return relative * values[0]
+
+
+def pinv[
+    dtype: DType, origin: Origin, //
+](
+    view: MatrixView[Scalar[dtype], origin],
+    *,
+    rcond: Optional[Scalar[dtype]] = None,
+) raises -> Matrix[Scalar[dtype]]:
+    """Computes the Moore-Penrose pseudo-inverse of a matrix.
+
+    For `A = U diag(S) Vh` the pseudo-inverse is `V diag(1 / S) U^T`, with
+    the reciprocal of a negligible singular value replaced by zero. It is
+    `inv(A)` for an invertible matrix, and `pinv(A) @ b` is the
+    least-squares solution of `A x = b` of the smallest length, which exists
+    for any shape and any rank.
+
+    A singular value is negligible if it is not greater than `rcond` times
+    the largest one. By default `rcond` is `max(m, n) * eps`, with `eps` the
+    machine epsilon of the dtype, as `numpy.linalg.pinv(a, rtol=None)` uses
+    and as `matrix_rank` does. NumPy's own default is the fixed `1e-15`.
+
+    Parameters:
+        dtype: The dtype of the matrix elements. Must be floating-point.
+        origin: The origin of the operand.
+
+    Args:
+        view: The `m x n` matrix or view to invert.
+        rcond: The cutoff for small singular values, relative to the
+            largest.
+
+    Returns:
+        The `n x m` pseudo-inverse, a new row-major matrix.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if `svd`
+            does not converge.
+    """
+    comptime assert dtype.is_floating_point(), (
+        "pinv needs a floating-point element type: it calls svd. Convert"
+        " first, e.g. `m.astype[DType.float64]()`."
+    )
+    var m = view.nrows()
+    var n = view.ncols()
+    var usv = svd(view, full_matrices=False)
+    ref u = usv[0]
+    ref singular = usv[1]
+    ref vh = usv[2]
+    var cutoff = _pinv_cutoff[dtype](singular, rcond, max(m, n))
+    var data = List[Scalar[dtype]](length=n * m, fill=0)
+    for k in range(len(singular)):
+        if singular[k] > cutoff:
+            var reciprocal = Scalar[dtype](1) / singular[k]
+            for i in range(n):
+                var scaled = vh[k, i] * reciprocal
+                for j in range(m):
+                    data[i * m + j] += scaled * u[j, k]
+    return Matrix[Scalar[dtype]](
+        buffer=data^, nrows=n, ncols=m, row_stride=m, col_stride=1
+    )
+
+
+def pinv[
+    d: DType, origin: Origin, //
+](
+    view: MatrixView[Complex[d], origin],
+    *,
+    rcond: Optional[Scalar[d]] = None,
+) raises -> Matrix[Complex[d]]:
+    """Computes the Moore-Penrose pseudo-inverse of a complex matrix.
+
+    It is defined as in the floating-point overload, with the conjugate
+    transposes of `U` and `Vh`: `V diag(1 / S) U^H`. `rcond` is a real number.
+
+    Parameters:
+        d: The component dtype of the matrix elements.
+        origin: The origin of the operand.
+
+    Args:
+        view: The `m x n` matrix or view to invert.
+        rcond: The cutoff for small singular values, relative to the
+            largest.
+
+    Returns:
+        The `n x m` pseudo-inverse, a new row-major matrix.
+
+    Raises:
+        ValueError: If the matrix holds a NaN or an infinity, or if `svd`
+            does not converge.
+    """
+    var m = view.nrows()
+    var n = view.ncols()
+    var usv = svd(view, full_matrices=False)
+    ref u = usv[0]
+    ref singular = usv[1]
+    ref vh = usv[2]
+    var cutoff = _pinv_cutoff[d](singular, rcond, max(m, n))
+    var data = List[Complex[d]](length=n * m, fill=Complex[d](0))
+    for k in range(len(singular)):
+        if singular[k] > cutoff:
+            var reciprocal = Complex[d](Scalar[d](1) / singular[k])
+            for i in range(n):
+                var scaled = vh[k, i].conj() * reciprocal
+                for j in range(m):
+                    data[i * m + j] = data[i * m + j] + scaled * u[j, k].conj()
+    return Matrix[Complex[d]](
+        buffer=data^, nrows=n, ncols=m, row_stride=m, col_stride=1
     )

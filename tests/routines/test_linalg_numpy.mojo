@@ -7,7 +7,18 @@ transpose, trace, LU, Cholesky, QR against numpy.linalg as ground truth.
 
 import std.testing as testing
 from linamo.routines.creation import eye
-from linamo.routines.linalg import transpose, trace, lu, cholesky, qr, svd, norm
+from linamo.routines.linalg import (
+    transpose,
+    trace,
+    lu,
+    cholesky,
+    qr,
+    svd,
+    norm,
+    cond,
+    matrix_rank,
+    pinv,
+)
 from linamo.routines.manipulation import contiguous
 from linamo.routines.math import matmul
 from linamo.routines.numpy_interop import from_numpy, to_numpy
@@ -285,8 +296,17 @@ def test_norm_random_against_numpy() raises:
     """Compare every order with numpy.linalg.norm, in both layouts."""
     var np = Python.import_module("numpy")
     np.random.seed(7)
-    var orders: List[String] = ["fro", "1", "-1", "inf", "-inf"]
-    var np_orders = Python.list("fro", 1, -1, np.inf, -np.inf)
+    var orders: List[String] = [
+        "fro",
+        "nuc",
+        "1",
+        "-1",
+        "2",
+        "-2",
+        "inf",
+        "-inf",
+    ]
+    var np_orders = Python.list("fro", "nuc", 1, -1, 2, -2, np.inf, -np.inf)
     var shapes: List[Tuple[Int, Int]] = [(1, 1), (3, 5), (8, 2), (17, 17)]
     for shape in shapes:
         var r = shape[0]
@@ -299,6 +319,91 @@ def test_norm_random_against_numpy() raises:
             var label = String(r, "x", c, " ord=", orders[k])
             testing.assert_almost_equal(norm(a, orders[k]), want, label)
             testing.assert_almost_equal(norm(f, orders[k]), want, label)
+
+
+# ===----------------------------------------------------------------------===#
+# cond
+# ===----------------------------------------------------------------------===#
+
+
+def test_cond_random_against_numpy() raises:
+    """Compare with numpy.linalg.cond, in both layouts."""
+    var np = Python.import_module("numpy")
+    np.random.seed(11)
+    var shapes: List[Tuple[Int, Int]] = [(1, 1), (3, 5), (8, 2), (17, 17)]
+    for shape in shapes:
+        var r = shape[0]
+        var c = shape[1]
+        var a_np = np.random.randn(r, c)
+        var a = from_numpy(a_np)
+        var want = Float64(py=np.linalg.cond(a_np))
+        var label = String(r, "x", c)
+        testing.assert_almost_equal(cond(a), want, label, rtol=1e-10)
+        testing.assert_almost_equal(
+            cond(contiguous(a, order="F")), want, label, rtol=1e-10
+        )
+
+
+# ===----------------------------------------------------------------------===#
+# matrix_rank
+# ===----------------------------------------------------------------------===#
+
+
+def test_matrix_rank_random_against_numpy() raises:
+    """Compare products of a known rank with numpy.linalg.matrix_rank."""
+    var np = Python.import_module("numpy")
+    np.random.seed(13)
+    # (rows, columns, rank of the product)
+    var cases: List[Tuple[Int, Int, Int]] = [
+        (4, 4, 4),
+        (6, 6, 2),
+        (9, 5, 3),
+        (5, 12, 5),
+        (15, 15, 1),
+    ]
+    for entry in cases:
+        var r = entry[0]
+        var c = entry[1]
+        var k = entry[2]
+        var a_np = np.matmul(np.random.randn(r, k), np.random.randn(k, c))
+        var a = from_numpy(a_np)
+        var want = Int(py=np.linalg.matrix_rank(a_np))
+        var label = String(r, "x", c, " of rank ", k)
+        testing.assert_equal(want, k, label)
+        testing.assert_equal(matrix_rank(a), want, label)
+        testing.assert_equal(matrix_rank(contiguous(a, order="F")), want, label)
+
+
+# ===----------------------------------------------------------------------===#
+# pinv
+# ===----------------------------------------------------------------------===#
+
+
+def test_pinv_random_against_numpy() raises:
+    """Compare with numpy.linalg.pinv: full rank, deficient, both layouts."""
+    var np = Python.import_module("numpy")
+    np.random.seed(17)
+    # (rows, columns, rank of the product)
+    var cases: List[Tuple[Int, Int, Int]] = [
+        (1, 1, 1),
+        (5, 5, 5),
+        (9, 4, 4),
+        (4, 9, 4),
+        (8, 6, 3),
+        (12, 12, 2),
+    ]
+    for entry in cases:
+        var r = entry[0]
+        var c = entry[1]
+        var k = entry[2]
+        var a_np = np.matmul(np.random.randn(r, k), np.random.randn(k, c))
+        var a = from_numpy(a_np)
+        var want = from_numpy(np.linalg.pinv(a_np))
+        var label = String(r, "x", c, " of rank ", k)
+        assert_matrices_close(pinv(a), want, label, rtol=1e-8, atol=1e-9)
+        assert_matrices_close(
+            pinv(contiguous(a, order="F")), want, label, rtol=1e-8, atol=1e-9
+        )
 
 
 # ===----------------------------------------------------------------------===#

@@ -85,13 +85,19 @@ This manual is also an online book at <https://linamo.mojo-lang.com>.
 <!-- mdbook: page file="getting-started.md" -->
 ## Getting started
 
-Linamo targets Mojo `1.3.0` and MAX `>=26.8.0`, and is published to the [modular-community](https://prefix.dev/channels/modular-community/packages/linamo) channel. In a project that has that channel in its `pixi.toml`:
+Linamo targets Mojo `1.3.0` and MAX `>=26.8.0`, and is published to [Mojo Forge](https://forge.mojolang.org), a package channel for Mojo. Add it at the end of the `channels` list in your `pixi.toml`:
+
+```toml
+channels = ["https://conda.modular.com/max", "conda-forge", "https://forge.mojolang.org"]
+```
+
+Then add the package:
 
 ```bash
 pixi add linamo
 ```
 
-Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
+Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. Mojo Forge has v0.4.0 and later; for an earlier release, add the channel `https://repo.prefix.dev/modular-community` instead. To work from source instead, clone the repository and put the source directory and the precompiled Decimo on the import path:
 
 ```bash
 pixi install                # in the linamo checkout
@@ -1346,6 +1352,9 @@ side and returns owning matrices.
 | `lstsq(A, b)`        | `Matrix`             | via QR; overdetermined systems, `m >= n` |
 | `svd(a)`             | `(U, S, Vh)`         | one-sided Jacobi; `S` is a `List`        |
 | `norm(a, ord)`       | `Scalar[d]`          | Frobenius by default; see below          |
+| `cond(a)`            | `Scalar[d]`          | condition number in the 2-norm           |
+| `matrix_rank(a)`     | `Int`                | singular values above `tol=`             |
+| `pinv(a)`            | `Matrix`             | pseudo-inverse; any shape and rank       |
 | `issymmetric(a)`     | `Bool`               | exact, or with `atol=` / `rtol=`         |
 
 ```mojo
@@ -1388,14 +1397,17 @@ as the rounding error makes them; the [README](../README.md) shows one. Over
 `"fro"` (the default) is the Frobenius norm, `"1"` and `"-1"` the largest and
 smallest column sum of absolute values, and `"inf"` and `"-inf"` the same over
 the rows. On an `n x 1` matrix these are the vector norms, so `la.norm(r)` is
-the Euclidean length of a residual `r`. The 2-norm and the nuclear norm need
-singular values and raise for now. A NaN anywhere gives NaN, as in NumPy.
+the Euclidean length of a residual `r`. `"2"` and `"-2"` are the largest and
+smallest singular value and `"nuc"`, the nuclear norm, is their sum. These
+three call `svd`, so they need a floating-point or complex matrix and cost far
+more than the others. A NaN anywhere gives NaN, as in NumPy.
 
 ```mojo
 var M = la.matrix[Float64]([[1.0, -2.0, 3.0], [-4.0, 5.0, -6.0]])
 print(la.norm(M))         # 9.539392014169456, sqrt(91)
 print(la.norm(M, "1"))    # 9.0, the largest column sum
 print(la.norm(M, "inf"))  # 15.0, the largest row sum
+print(la.norm(M, "2"))    # 9.508032000695726, the largest singular value
 ```
 
 `svd` follows `numpy.linalg.svd`: `A = U @ diag(S) @ Vh`, with the singular
@@ -1423,6 +1435,57 @@ ref Vh = thin[2]  # 2 x 2
 print(U @ la.diag(thin[1].copy()) @ Vh)  # A again, to rounding
 ```
 
+`cond` is the largest singular value over the smallest, which is what
+`numpy.linalg.cond` gives by default. It says how much `solve` can magnify an
+error in its input: about `log10(cond(A))` decimal digits are lost. It is 1 for
+an orthogonal matrix, and infinity when the smallest singular value is exactly
+zero. A matrix that is singular on paper usually has a smallest singular value
+of rounding size instead, and a condition number of 1e16 or more in `float64`,
+which says the same thing. The matrix need not be square.
+
+```mojo
+var H = la.matrix[Float64](
+    [[1.0, 0.5, 1.0 / 3.0], [0.5, 1.0 / 3.0, 0.25], [1.0 / 3.0, 0.25, 0.2]]
+)
+print(la.cond(H))                   # 524.056777586063, a Hilbert matrix
+print(la.cond(la.eye[Float64](3)))  # 1.0
+print(la.cond(la.matrix[Float64]([[1.0, 0.0], [0.0, 0.0]])))  # inf
+print(la.cond(la.matrix[Float64]([[1.0, 2.0], [3.0, 6.0]])))  # 2.01e17, singular
+```
+
+`matrix_rank` counts the singular values greater than `tol`. By default `tol`
+is the largest singular value times `max(m, n)` times the machine epsilon, as
+in `numpy.linalg.matrix_rank`, so a singular value that is only rounding error
+is not counted. Pass `tol=` to draw the line elsewhere.
+
+```mojo
+var R = la.matrix[Float64](
+    [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+)
+print(la.matrix_rank(R))            # 2: the rows are evenly spaced
+print(la.matrix_rank(R, tol=2.0))   # 1: only the largest singular value
+```
+
+`pinv` is the Moore-Penrose pseudo-inverse: `inv(A)` where that exists, and
+otherwise the `n x m` matrix for which `pinv(A) @ b` is the least-squares
+solution of `A x = b` of the smallest length. It is defined for any shape and
+any rank, so it takes over where `solve` raises and where `lstsq` needs full
+column rank. Singular values not greater than `rcond` times the largest are
+treated as zero; `rcond` defaults to `max(m, n)` times the machine epsilon,
+the relative threshold `matrix_rank` uses. NumPy's `pinv` defaults to the
+fixed `1e-15`, so the two can differ on a matrix with a singular value between
+the two cutoffs.
+
+`cond`, `matrix_rank` and `pinv` are built on `svd`, so like it they take
+floating-point and complex matrices only, and an integer matrix is refused at
+compile time.
+
+```mojo
+var D = la.matrix[Float64]([[1.0, 2.0], [2.0, 4.0]])  # singular
+var P = la.pinv(D)                                    # 0.04 0.08 / 0.08 0.16
+print(P @ la.matrix[Float64]([[1.0], [2.0]]))         # 0.2 0.4
+```
+
 `solve(A, b)` factors A on every call. To solve for many right-hand sides,
 factor once with `lu` and pass its result to `solve_lu` as it comes; each solve
 then costs two triangular passes rather than a new elimination:
@@ -1443,7 +1506,8 @@ not the conjugate one.
 
 `trace`, `det`, `lu`, `solve`, `solve_lu`, `inv` and `matrix_power` all carry
 a second overload for the arbitrary-precision element types; `cholesky`, `qr`,
-`lstsq` and `svd` do not, since they need a square root. `norm` does: its sums
+`lstsq`, `svd`, `cond`, `matrix_rank` and `pinv` do not, since they need a
+square root. `norm` does: its sums
 are exact over `BInt`, `Decimal` and `Dec128`, and `"fro"` takes `Decimal`'s square root,
 though not `BInt`'s, which truncates. `issymmetric` does too, and over these
 types it is always exact. See
@@ -1451,7 +1515,7 @@ types it is always exact. See
 means there.
 
 Every routine in this section reaches a complex element as well, including the
-three above that the arbitrary-precision types cannot reach — a complex number
+ones above that the arbitrary-precision types cannot reach — a complex number
 has a square root. Their complex forms are separate implementations rather than
 extra overloads, because each of them transposes and over the complex field
 that transpose has to be a conjugate one. See
@@ -2159,8 +2223,7 @@ are:
 
 - **Element-wise mathematics**: the trigonometric and hyperbolic functions,
   `round`, and the infinity predicates `isposinf` / `isneginf`.
-- **Linear algebra**: eigenvalues, and the routines built on `svd`: the 2-norm
-  and nuclear norm, `cond`, `rank` and `pinv`.
+- **Linear algebra**: eigenvalues and eigenvectors.
 
 Each of these only *adds* a signature, so none of them will change anything
 written against this version.

@@ -4,7 +4,7 @@ Linamo development roadmap. Phases are prioritized for use as the linear
 algebra foundation of [stamojo](https://github.com/mojomath/stamojo) (a
 statistical modeling library, similar to statsmodels).
 
-Last reviewed: **2026-12-24**
+Last reviewed: **2026-12-29**
 
 - [Phase 0 — Core Types \& Basic Operations](#phase-0--core-types--basic-operations)
 - [Phase 1 — Matrix Fundamentals](#phase-1--matrix-fundamentals)
@@ -787,8 +787,8 @@ dtypes and `BInt` are refused at compile time.
 
 ## Phase 8 — Norms & Conditioning
 
-> **Status: 🚧 `norm` landed without the 2-norm and the nuclear norm, which
-> now have `svd` to build on but still raise; `cond`, `rank` and `pinv` remain**
+> **Status: ✓ Done. `cond`, `matrix_rank`, `pinv` and the 2-norm and nuclear
+> norm of `norm` are built on `svd`**
 >
 > *stamojo dependency: useful for diagnostics and numerical stability.*
 
@@ -796,7 +796,7 @@ dtypes and `BInt` are refused at compile time.
 | ----------------------------------------- | ---------------------- | ---------------------------- |
 | `norm()` (Frobenius, L1, L2, inf)         | `routines/linalg.mojo` | Residual norms, convergence  |
 | `cond()` — condition number               | `routines/linalg.mojo` | Multicollinearity detection  |
-| `rank()` — matrix rank                    | `routines/linalg.mojo` | Rank-deficiency check        |
+| `matrix_rank()` — matrix rank             | `routines/linalg.mojo` | Rank-deficiency check        |
 | `pinv()` — pseudo-inverse (Moore–Penrose) | `routines/linalg.mojo` | Rank-deficient least squares |
 
 ---
@@ -1342,3 +1342,7 @@ call site keeps it.
 |            | statistics routines, `norm`, `randn`, `solve_lu`,             |
 |            | `issymmetric` and Accelerate `matmul` on macOS. The manual is |
 |            | online at linamo.mojo-lang.com.                               |
+| 2026-12-29 | v0.4.0 published to Mojo Forge, which is now the install      |
+|            | channel and the source of Decimo. Phase 8 finished on `svd`:  |
+|            | the 2-norm, -2 norm and nuclear norm of `norm`, `cond`,       |
+|            | `matrix_rank` and `pinv`. 877 tests, zero warnings.           |

@@ -406,6 +406,30 @@ def test_svd_negligible_column() raises:
     _check_real(a, False)
 
 
+def test_svd_tiny_singular_value_is_not_zero() raises:
+    """Test singular values whose squares underflow next to the largest.
+
+    The column norm is taken from scaled entries, so the value comes back
+    with full relative accuracy where it used to come back as 0.
+    """
+    var a = la.matrix[Float64]([[1.0, 0.0], [0.0, 1e-200]])
+    ref S = svd(a)[1]
+    testing.assert_almost_equal(S[0], 1.0)
+    testing.assert_almost_equal(S[1], 1e-200, rtol=1e-14, atol=0.0)
+    var b = la.matrix[Float64]([[1.0, 1.0], [0.0, 1e-200]])
+    testing.assert_almost_equal(
+        svd(b)[1][1], 1e-200 / sqrt(2.0), rtol=1e-12, atol=0.0
+    )
+    var c = la.matrix[Float64]([[1.0, 0.0], [0.0, 1e-160]])
+    testing.assert_almost_equal(svd(c)[1][1], 1e-160, rtol=1e-14, atol=0.0)
+    var z = la.from_string[CFloat64]("[[1, 0], [0, 0+1e-200i]]")
+    testing.assert_almost_equal(svd(z)[1][1], 1e-200, rtol=1e-14, atol=0.0)
+    var f = la.matrix[Float32]([[1.0, 0.0], [0.0, 1e-30]])
+    testing.assert_almost_equal(
+        svd(f)[1][1], Float32(1e-30), rtol=1e-5, atol=0.0
+    )
+
+
 # ===----------------------------------------------------------------------===#
 # Layouts and views
 # ===----------------------------------------------------------------------===#

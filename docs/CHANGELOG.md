@@ -2,6 +2,23 @@
 
 This is a list of changes for the Linamo package.
 
+## Unreleased
+
+### ⭐️ New
+
+1. **`norm`** computes the `"2"`, `"-2"` and `"nuc"` norms from `svd`, over floating-point and complex matrices. Before, these orders raised.
+1. **`cond`**: the condition number in the 2-norm, the largest singular value over the smallest, over floating-point and complex matrices. A matrix with a zero singular value gives infinity.
+1. **`matrix_rank`**: the number of singular values above `tol`, which defaults to NumPy's `S[0] * max(m, n) * eps`, over floating-point and complex matrices. `tol` is keyword-only.
+1. **`pinv`**: the Moore-Penrose pseudo-inverse, for a matrix of any shape and rank, over floating-point and complex elements. `rcond` is keyword-only and defaults to `max(m, n) * eps`, the relative threshold of `matrix_rank`, where NumPy's default is `1e-15`.
+
+### 🛠 Changed
+
+1. Linamo is published to [Mojo Forge](https://forge.mojolang.org), starting with v0.4.0. Earlier releases stay on the modular-community channel. Put `https://forge.mojolang.org` at the end of the `channels` list and run `pixi add linamo`. The package holds the source.
+
+### 🛠 Fixed
+
+1. `svd` returned 0 for a singular value smaller than about 1e-154 times the largest (in `float64`), because the squares of the column's entries underflowed. It now returns the value.
+
 ## 20261224 (v0.4.0)
 
 Linamo v0.4.0 updates the package to **Mojo v1.3.0** and adds `svd`,

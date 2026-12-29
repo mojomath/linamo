@@ -117,6 +117,9 @@ from linamo.routines.linalg import (
     norm,
     solve_lu,
     issymmetric,
+    cond,
+    matrix_rank,
+    pinv,
 )
 from linamo.routines.functional import apply_along_axis, fold
 from linamo.routines.logic import (

@@ -10,13 +10,22 @@ permissions:
   contents: read
   pull-requests: read
 
+# A new push to a development branch cancels the run of the push before it.
+# On main every run has a group of its own, so none is cancelled.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   testing-linamo:
     name: with ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ["ubuntu-22.04", "macos-latest"]
+        # macOS runners are scarce, so a push to a development branch tests on
+        # Linux only. `matmul` calls Accelerate on macOS alone: start the
+        # workflow by hand on the branch to test that before a merge.
+        os: ${{ fromJSON((github.event_name != 'push' || github.ref == 'refs/heads/main') && '["ubuntu-22.04", "macos-latest"]' || '["ubuntu-22.04"]') }}
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
