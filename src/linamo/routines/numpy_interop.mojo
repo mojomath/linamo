@@ -65,20 +65,7 @@ def from_numpy[
         raise Error("from_numpy: array must not be empty")
 
     # Map Mojo DType to numpy dtype for correct interpretation
-    var np_dtype = np.float64
-
-    comptime if dtype == DType.float32:
-        np_dtype = np.float32
-    elif dtype == DType.float16:
-        np_dtype = np.float16
-    elif dtype == DType.int64:
-        np_dtype = np.int64
-    elif dtype == DType.int32:
-        np_dtype = np.int32
-    elif dtype == DType.int16:
-        np_dtype = np.int16
-    elif dtype == DType.int8:
-        np_dtype = np.int8
+    var np_dtype = np.dtype(String(dtype))
 
     # Ensure the array is C-contiguous and the correct dtype
     var np_arr = np.ascontiguousarray(data, dtype=np_dtype)
@@ -134,20 +121,7 @@ def to_numpy[
     var np = Python.import_module("numpy")
 
     # Map Mojo DType to numpy dtype
-    var np_dtype = np.float64
-
-    comptime if dtype == DType.float32:
-        np_dtype = np.float32
-    elif dtype == DType.float16:
-        np_dtype = np.float16
-    elif dtype == DType.int64:
-        np_dtype = np.int64
-    elif dtype == DType.int32:
-        np_dtype = np.int32
-    elif dtype == DType.int16:
-        np_dtype = np.int16
-    elif dtype == DType.int8:
-        np_dtype = np.int8
+    var np_dtype = np.dtype(String(dtype))
 
     # Create a numpy array and copy data into it
     var nrows = mat.nrows()

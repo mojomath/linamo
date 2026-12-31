@@ -95,6 +95,9 @@ def rand[
             ),
         )
 
+    debug_assert[assert_mode="safe"](
+        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
+    )
     var size = nrows * ncols
     var data = List[Scalar[dtype]](unsafe_uninit_length=size)
     comptime if dtype.is_floating_point():
@@ -194,6 +197,9 @@ def randn[
             message=String("`stddev` must not be negative, got ", stddev_),
         )
 
+    debug_assert[assert_mode="safe"](
+        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
+    )
     var size = nrows * ncols
     var data = List[Scalar[dtype]](unsafe_uninit_length=size)
     for k in range(size):

@@ -19,23 +19,33 @@ from std.math import sqrt
 from decimo import BigInt, Numeric, Rootable
 
 from linamo.errors import ValueError
-from linamo.routines.functional import apply_along_axis, fold
+from linamo.routines.functional import (
+    accumulator_dtype,
+    apply_along_axis,
+    fold,
+)
 from linamo.traits.conjugable import Conjugable
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 
 
-def _add_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
-    """Adds up two scalars of the same data type."""
-    return a + b
+def _add_op[
+    dtype: DType
+](a: Scalar[accumulator_dtype[dtype]()], b: Scalar[dtype]) -> Scalar[
+    accumulator_dtype[dtype]()
+]:
+    """Adds an element to a running sum."""
+    return a + b.cast[accumulator_dtype[dtype]()]()
 
 
 def _sum_lane[
     dtype: DType, origin: Origin[mut=False]
 ](v: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
     """Sums one lane. This is the kernel `apply_along_axis` calls per lane."""
-    return fold[func=_add_op[dtype]](v, Scalar[dtype](0))
+    return fold[func=_add_op[dtype]](
+        v, Scalar[accumulator_dtype[dtype]()](0)
+    ).cast[dtype]()
 
 
 def sum[
@@ -224,7 +234,7 @@ comptime _ALL = -1
 def _check_float[dtype: DType]():
     comptime assert dtype.is_floating_point(), (
         "Statistics need a floating-point element type: an integer division"
-        " truncates. Convert first, e.g. `m.astype[DType.float64]()`."
+        " truncates. Convert first, e.g. `m.astype[Float64]()`."
     )
 
 
@@ -324,36 +334,34 @@ def _mul_conj[d: DType](a: Complex[d], b: Complex[d]) raises -> Complex[d]:
 
 def _mean_lane[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int, lane: Int) raises -> Scalar[
-    dtype
-]:
+](m: MatrixView[Scalar[dtype], origin], axis: Int, lane: Int) raises -> Float64:
     var n = _lane_len(m.nrows(), m.ncols(), axis)
     if n == 0:
         raise ValueError(
             function="mean()",
             message="Cannot take the mean of an empty matrix.",
         )
-    var acc = Scalar[dtype](0)
+    var acc = Float64(0)
     for k in range(n):
         var ij = _coords(m.ncols(), axis, lane, k)
-        acc += m[ij[0], ij[1]]
-    return acc / Scalar[dtype](n)
+        acc += Float64(m[ij[0], ij[1]])
+    return acc / Float64(n)
 
 
 def _variance_lane[
     dtype: DType, origin: Origin[mut=False], //
 ](
     m: MatrixView[Scalar[dtype], origin], axis: Int, lane: Int, ddof: Int
-) raises -> Scalar[dtype]:
+) raises -> Float64:
     var n = _lane_len(m.nrows(), m.ncols(), axis)
     _check_dof("variance()", n, ddof)
     var mu = _mean_lane(m, axis, lane)
-    var acc = Scalar[dtype](0)
+    var acc = Float64(0)
     for k in range(n):
         var ij = _coords(m.ncols(), axis, lane, k)
-        var dev = m[ij[0], ij[1]] - mu
+        var dev = Float64(m[ij[0], ij[1]]) - mu
         acc += dev * dev
-    return acc / Scalar[dtype](n - ddof)
+    return acc / Float64(n - ddof)
 
 
 # --- Lane kernels: Numeric elements -------------------------------------------
@@ -444,7 +452,7 @@ def mean[
         ValueError: If the operand is empty.
     """
     _check_float[dtype]()
-    return _mean_lane(m, _ALL, 0)
+    return Scalar[dtype](_mean_lane(m, _ALL, 0))
 
 
 def mean[
@@ -475,7 +483,7 @@ def mean[
     var lanes = _lane_count(m.nrows(), m.ncols(), axis)
     var data = List[Scalar[dtype]](capacity=lanes)
     for lane in range(lanes):
-        data.append(_mean_lane(m, axis, lane))
+        data.append(Scalar[dtype](_mean_lane(m, axis, lane)))
     return _lanes_to_matrix(data^, axis)
 
 
@@ -561,7 +569,7 @@ def variance[
         ValueError: If `n - ddof` is not positive.
     """
     _check_float[dtype]()
-    return _variance_lane(m, _ALL, 0, ddof)
+    return Scalar[dtype](_variance_lane(m, _ALL, 0, ddof))
 
 
 def variance[
@@ -592,7 +600,7 @@ def variance[
     var lanes = _lane_count(m.nrows(), m.ncols(), axis)
     var data = List[Scalar[dtype]](capacity=lanes)
     for lane in range(lanes):
-        data.append(_variance_lane(m, axis, lane, ddof))
+        data.append(Scalar[dtype](_variance_lane(m, axis, lane, ddof)))
     return _lanes_to_matrix(data^, axis)
 
 
@@ -726,7 +734,7 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_float[dtype]()
-    return sqrt(_variance_lane(m, _ALL, 0, ddof))
+    return Scalar[dtype](sqrt(_variance_lane(m, _ALL, 0, ddof)))
 
 
 def stddev[
@@ -757,7 +765,7 @@ def stddev[
     var lanes = _lane_count(m.nrows(), m.ncols(), axis)
     var data = List[Scalar[dtype]](capacity=lanes)
     for lane in range(lanes):
-        data.append(sqrt(_variance_lane(m, axis, lane, ddof)))
+        data.append(Scalar[dtype](sqrt(_variance_lane(m, axis, lane, ddof))))
     return _lanes_to_matrix(data^, axis)
 
 
@@ -964,22 +972,22 @@ def cov[
     var n = _lane_len(m.nrows(), m.ncols(), axis)
     _check_dof("cov()", n, ddof)
 
-    var c = List[Scalar[dtype]](capacity=p * n)
+    var c = List[Float64](capacity=p * n)
     for i in range(p):
         var mu = _mean_lane(m, axis, i)
         for k in range(n):
             var ij = _coords(m.ncols(), axis, i, k)
-            c.append(m[ij[0], ij[1]] - mu)
+            c.append(Float64(m[ij[0], ij[1]]) - mu)
 
     # Symmetric, so each off-diagonal pair is computed once.
-    var denom = Scalar[dtype](n - ddof)
+    var denom = Float64(n - ddof)
     var data = List[Scalar[dtype]](length=p * p, fill=0)
     for i in range(p):
         for j in range(i, p):
-            var acc = Scalar[dtype](0)
+            var acc = Float64(0)
             for k in range(n):
                 acc += c[i * n + k] * c[j * n + k]
-            data[i * p + j] = acc / denom
+            data[i * p + j] = Scalar[dtype](acc / denom)
             data[j * p + i] = data[i * p + j]
     return Matrix[Scalar[dtype]](
         buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1

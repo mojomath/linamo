@@ -10,6 +10,7 @@ from decimo import BigInt, Numeric, Rootable
 from linamo.errors import ValueError
 import linamo.routines.math
 
+from linamo.routines.functional import accumulator_dtype
 from linamo.traits.conjugable import Conjugable
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
@@ -23,7 +24,7 @@ from linamo.utils.indexing import get_offset
 
 def transpose[
     T: Copyable & Deinitable, origin: Origin, //
-](view: MatrixView[T, origin]) -> Matrix[T]:
+](view: MatrixView[T, origin]) raises Never -> Matrix[T]:
     """Returns the transpose of a matrix view.
 
     The result is always stored in row-major (C) order regardless of the
@@ -67,21 +68,6 @@ def transpose[
 # has no origin in its type, so there the compiler makes a temporary. Hence this
 # overload, and the ones of `conj_transpose`, `logical_not`, `scalar_logical_*`
 # and `*_like`. A routine that raises does not need one.
-def transpose[T: Copyable & Deinitable, //](m: Matrix[T]) -> Matrix[T]:
-    """Returns the transpose of a matrix, so that `a = transpose(a)` compiles.
-
-    Parameters:
-        T: The type of the matrix elements.
-
-    Args:
-        m: The matrix to transpose.
-
-    Returns:
-        A new C-contiguous matrix with the rows and columns exchanged.
-    """
-    return transpose(m.view())
-
-
 # ===---------------------------------------------------------------------- ===#
 # Conjugate transpose
 # ===---------------------------------------------------------------------- ===#
@@ -101,7 +87,7 @@ def transpose[T: Copyable & Deinitable, //](m: Matrix[T]) -> Matrix[T]:
 
 def conj_transpose[
     T: Copyable & Deinitable, origin: Origin, //
-](view: MatrixView[T, origin]) -> Matrix[T] where not conforms_to(
+](view: MatrixView[T, origin]) raises Never -> Matrix[T] where not conforms_to(
     T, Conjugable
 ):
     """Returns the conjugate transpose of a matrix view.
@@ -126,7 +112,9 @@ def conj_transpose[
 
 def conj_transpose[
     T: Conjugable, origin: Origin, //
-](view: MatrixView[T, origin]) -> Matrix[T] where conforms_to(T, Conjugable):
+](view: MatrixView[T, origin]) raises Never -> Matrix[T] where conforms_to(
+    T, Conjugable
+):
     """Returns the conjugate transpose of a matrix view.
 
     Element `[i, j]` of the result is the conjugate of element `[j, i]` of the
@@ -156,42 +144,6 @@ def conj_transpose[
         row_stride=ncols,
         col_stride=1,
     )
-
-
-def conj_transpose[
-    T: Copyable & Deinitable, //
-](m: Matrix[T]) -> Matrix[T] where not conforms_to(T, Conjugable):
-    """Returns the conjugate transpose of a matrix, so that
-    `a = conj_transpose(a)` compiles.
-
-    Parameters:
-        T: The type of the matrix elements.
-
-    Args:
-        m: The matrix to transpose.
-
-    Returns:
-        A new C-contiguous matrix with the rows and columns exchanged.
-    """
-    return transpose(m.view())
-
-
-def conj_transpose[
-    T: Conjugable, //
-](m: Matrix[T]) -> Matrix[T] where conforms_to(T, Conjugable):
-    """Returns the conjugate transpose of a matrix, so that
-    `a = conj_transpose(a)` compiles.
-
-    Parameters:
-        T: The type of the matrix elements.
-
-    Args:
-        m: The matrix to transpose.
-
-    Returns:
-        A new C-contiguous matrix, transposed and conjugated.
-    """
-    return conj_transpose(m.view())
 
 
 def trace[
@@ -238,6 +190,22 @@ def trace[
     return acc^
 
 
+def _check_divides[dtype: DType]():
+    """Refuses an integer dtype in a routine that divides."""
+    comptime assert dtype.is_floating_point(), (
+        "This routine divides, and integer division truncates. Convert the"
+        " matrix first, e.g. `a.astype[Float64]()`."
+    )
+
+
+def _check_divides[T: Numeric]():
+    """Refuses `BigInt` in a routine that divides."""
+    comptime assert T != BigInt, (
+        "This routine divides, and `BigInt` division truncates. Use a"
+        " `Decimal` matrix instead."
+    )
+
+
 def lu[
     dtype: DType, origin: Origin, //
 ](
@@ -276,6 +244,7 @@ def lu[
     Raises:
         ValueError: If the matrix is not square.
     """
+    _check_divides[dtype]()
     if view.nrows() != view.ncols():
         raise ValueError(
             function="lu()",
@@ -304,7 +273,7 @@ def lu[
             var val = u_data[i * n + k]
             if val < 0:
                 val = -val
-            if val > max_val:
+            if val > max_val or val != val:
                 max_val = val
                 max_row = i
 
@@ -379,19 +348,13 @@ def lu[
 #
 # So the ranking is a parameter. `_larger_magnitude_ordered` recovers the old
 # behaviour for element types that do have an order, and
-# `_larger_magnitude_complex` ranks by squared magnitude --- squaring orders
-# magnitudes exactly as the magnitudes do, and skips a square root per
-# candidate. Everything below is written once against that parameter, so the
-# complex overloads are the two-line functions at the end of each pair rather
-# than a third copy of elimination.
+# `_larger_magnitude_complex` ranks by `|re| + |im|`. Everything below is
+# written once against that parameter, so the complex overloads are two-line
+# functions rather than a third copy of elimination.
 #
-# These four routines divide, so they mean whatever `/` means on the element
-# type. `BigDecimal` and `Decimal128` give a quotient rounded to the type's
-# precision, and the answers are the usual approximate ones carrying more
-# digits than `Float64` would. `BigInt` truncates toward zero, and an integer
-# matrix has no integer inverse in general, so a solve or an inverse over
-# `BigInt` returns whole numbers that answer nothing: use a decimal element
-# type for these.
+# These routines divide, and `BigInt` division truncates, so all but `det`
+# refuse it at compile time. `det` over it takes Bareiss's elimination, where
+# every division is exact.
 
 
 def _larger_magnitude_ordered[
@@ -417,7 +380,10 @@ def _larger_magnitude_ordered[
 def _larger_magnitude_complex[
     d: DType
 ](a: Complex[d], b: Complex[d]) raises -> Bool:
-    """Returns whether `|a| > |b|`, ranking by squared magnitude.
+    """Returns whether `a` is the larger pivot, ranking by `|re| + |im|`.
+
+    The sum is within a factor of `sqrt(2)` of the magnitude and needs neither a
+    square root nor a square that could overflow. LAPACK ranks the same way.
 
     Parameters:
         d: The component dtype.
@@ -429,7 +395,9 @@ def _larger_magnitude_complex[
     Returns:
         True if `a` has the larger magnitude.
     """
-    return a.squared_norm() > b.squared_norm()
+    var size_a = abs(a.re()) + abs(a.im())
+    # A NaN wins, so that it reaches the result instead of being skipped.
+    return size_a > abs(b.re()) + abs(b.im()) or size_a != size_a
 
 
 def _lu_core[
@@ -463,6 +431,7 @@ def _lu_core[
     Raises:
         ValueError: If the matrix is not square.
     """
+    _check_divides[T]()
     if view.nrows() != view.ncols():
         raise ValueError(
             function="lu()",
@@ -598,6 +567,7 @@ def cholesky[
     The input must be a symmetric positive-definite matrix view. The result is
     a lower-triangular matrix L such that A = L @ L^T.
     """
+    _check_divides[dtype]()
     if view.nrows() != view.ncols():
         raise ValueError(
             function="cholesky()",
@@ -706,6 +676,7 @@ def qr[
 
     Works for any m x n matrix view with m >= n.
     """
+    _check_divides[dtype]()
     var m = view.nrows()
     var n = view.ncols()
     if m < n:
@@ -728,16 +699,24 @@ def qr[
     for k in range(n):
         # --- Build Householder vector v for column k below row k ---
         # Compute norm of r_data[k:m, k].
+        # The column is divided by its largest entry first, so that the squares
+        # neither overflow nor underflow. The reflector does not depend on the
+        # length of v.
+        var largest: Scalar[dtype] = 0
+        for i in range(k, m):
+            var size = abs(r_data[i * n + k])
+            if size > largest or size != size:
+                largest = size
+        if largest == 0:
+            continue  # Column is already zero; skip.
         var sigma: Scalar[dtype] = 0
         for i in range(k, m):
-            sigma += r_data[i * n + k] * r_data[i * n + k]
+            var x = r_data[i * n + k] / largest
+            sigma += x * x
         var norm_x = sqrt(sigma)
 
-        if norm_x == 0:
-            continue  # Column is already zero; skip.
-
         # Choose sign to avoid cancellation.
-        var x_k = r_data[k * n + k]
+        var x_k = r_data[k * n + k] / largest
         var sign: Scalar[dtype] = 1
         if x_k < 0:
             sign = -1
@@ -748,7 +727,7 @@ def qr[
         var v = List[Scalar[dtype]](unsafe_uninit_length=v_len)
         v[0] = v_k0
         for i in range(1, v_len):
-            v[i] = r_data[(k + i) * n + k]
+            v[i] = r_data[(k + i) * n + k] / largest
 
         # Compute tau = 2 / (v^T v).
         var vtv: Scalar[dtype] = 0
@@ -765,6 +744,8 @@ def qr[
                 r_data[(k + i) * n + j] = (
                     r_data[(k + i) * n + j] - tau * v[i] * dot
                 )
+        for i in range(k + 1, m):
+            r_data[i * n + k] = 0  # Zero by construction, up to rounding.
 
         # --- Accumulate Q: Q[:, k:m] -= tau * (Q[:, k:m] * v) * v^T ---
         for i in range(m):
@@ -830,12 +811,17 @@ def qr[
         # --- Householder vector for column k below row k --------------- #
         # The magnitude of the column is a sum of squared magnitudes, so it
         # is real even though nothing else here is.
+        var largest = Scalar[d](0)
+        for i in range(k, m):
+            var size = r_data[i * n + k].norm()
+            if size > largest or size != size:
+                largest = size
+        if largest == 0:
+            continue  # Column is already zero; skip.
         var sigma = Scalar[d](0)
         for i in range(k, m):
-            sigma += r_data[i * n + k].squared_norm()
+            sigma += (r_data[i * n + k] / Complex[d](largest)).squared_norm()
         var norm_x = sqrt(sigma)
-        if norm_x == 0:
-            continue  # Column is already zero; skip.
 
         # [Mojo Miji]
         # Over the reals the reflector's sign is chosen to point away from
@@ -845,7 +831,7 @@ def qr[
         # `|x_k| + norm_x`, the largest it can be. A zero `x_k` has no
         # direction to preserve, so any unit number will do and one is the
         # cheapest.
-        var x_k = r_data[k * n + k].copy()
+        var x_k = r_data[k * n + k] / Complex[d](largest)
         var x_k_mag = x_k.norm()
         var phase = Complex[d].one()
         if x_k_mag != 0:
@@ -855,7 +841,7 @@ def qr[
         var v = List[Complex[d]](length=v_len, fill=Complex[d].zero())
         v[0] = x_k + phase * Complex[d](norm_x)
         for i in range(1, v_len):
-            v[i] = r_data[(k + i) * n + k].copy()
+            v[i] = r_data[(k + i) * n + k] / Complex[d](largest)
 
         # tau = 2 / (v^H v). The denominator is real for the same reason.
         var vhv = Scalar[d](0)
@@ -874,6 +860,8 @@ def qr[
                 r_data[(k + i) * n + j] = (
                     r_data[(k + i) * n + j] - tau * v[i] * dot
                 )
+        for i in range(k + 1, m):
+            r_data[i * n + k] = Complex[d].zero()
 
         # --- Q <- Q (I - tau v v^H) ------------------------------------ #
         for i in range(m):
@@ -909,8 +897,20 @@ def det[
     ref piv = lu_result[2]
 
     var d: Scalar[dtype] = 1
+    # Factors of size at least 1 and factors below 1 are taken in turn, so that
+    # a partial product cannot overflow or underflow unless the determinant does.
+    var large = List[Scalar[dtype]]()
+    var small = List[Scalar[dtype]]()
     for i in range(n):
-        d *= U._data[i * n + i]
+        if abs(U._data[i * n + i]) >= 1:
+            large.append(U._data[i * n + i])
+        else:
+            small.append(U._data[i * n + i])
+    while len(large) + len(small) > 0:
+        if len(small) > 0 and (abs(d) >= 1 or len(large) == 0):
+            d *= small.pop()
+        else:
+            d *= large.pop()
 
     var piv_copy = List[Int](unsafe_uninit_length=n)
     for i in range(n):
@@ -928,6 +928,37 @@ def det[
         d = -d
 
     return d
+
+
+def _det_bareiss[
+    T: Numeric & Equatable, origin: Origin, //
+](view: MatrixView[T, origin]) raises -> T:
+    """Computes an exact integer determinant by Bareiss's elimination.
+
+    Every division below is exact (Bareiss 1968, Math. Comp. 22, 565-578), so
+    a division that truncates gives the right answer.
+    """
+    var n = view.nrows()
+    var a = view.to_matrix()
+    var previous = T.one()
+    var negate = False
+    for k in range(n):
+        var p = k
+        while p < n and a[p, k] == T.zero():
+            p += 1
+        if p == n:
+            return T.zero()
+        if p != k:
+            for j in range(k, n):
+                var t = a[k, j].copy()
+                a[k, j] = a[p, j].copy()
+                a[p, j] = t^
+            negate = not negate
+        for i in range(k + 1, n):
+            for j in range(k + 1, n):
+                a[i, j] = (a[k, k] * a[i, j] - a[i, k] * a[k, j]) / previous
+        previous = a[k, k].copy()
+    return -previous if negate else previous^
 
 
 def _det_core[
@@ -958,14 +989,40 @@ def _det_core[
             function="det()",
             message="Matrix must be square to compute determinant.",
         )
+    comptime if T == BigInt:
+        return _det_bareiss(view)
+    else:
+        return _det_from_lu[larger=larger](view)
+
+
+def _det_from_lu[
+    T: Numeric & Equatable,
+    origin: Origin,
+    //,
+    larger: def(T, T) raises thin -> Bool,
+](view: MatrixView[T, origin]) raises -> T:
+    """Computes the determinant of a view already checked to be square."""
     var n = view.nrows()
     var lu_result = _lu_core[larger=larger](view)
     ref U = lu_result[1]
     ref piv = lu_result[2]
 
-    var d = T.one()
+    # As in the overload for scalars, so that no partial product overflows.
+    var one = T.one()
+    var d = one.copy()
+    var large = List[T]()
+    var small = List[T]()
     for i in range(n):
-        d = d * U._data[i * n + i]
+        ref x = U._data[i * n + i]
+        if larger(one, x):
+            small.append(x.copy())
+        else:
+            large.append(x.copy())
+    while len(large) + len(small) > 0:
+        if len(small) > 0 and (not larger(one, d) or len(large) == 0):
+            d = d * small.pop()
+        else:
+            d = d * large.pop()
 
     var piv_copy = List[Int](unsafe_uninit_length=n)
     for i in range(n):
@@ -1286,6 +1343,7 @@ def _lu_substitute[
         ValueError: If the factors and b do not fit together, or if U has a
             zero on its diagonal.
     """
+    _check_divides[dtype]()
     _check_lu_factors(
         L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
     )
@@ -1372,6 +1430,7 @@ def _lu_substitute_core[
         ValueError: If the factors and b do not fit together, or if U has a
             zero on its diagonal.
     """
+    _check_divides[T]()
     _check_lu_factors(
         L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
     )
@@ -1472,8 +1531,8 @@ def solve_lu[
     """Solves Ax = b for x from the LU factorisation of A.
 
     The form for arbitrary-precision and complex elements. It is as the
-    floating-point overload describes; over `Decimal` the factors are exact,
-    so every right-hand side is solved exactly.
+    floating-point overload describes; `Decimal` quotients are rounded to the
+    type's precision.
 
     Parameters:
         T: The type of the matrix elements.
@@ -1664,7 +1723,16 @@ def matrix_power[
     var base: Matrix[Scalar[dtype]]
     var remaining: Int
     if exponent < 0:
-        base = inv(view)
+        comptime if dtype.is_floating_point():
+            base = inv(view)
+        else:
+            raise ValueError(
+                function="matrix_power()",
+                message=(
+                    "An integer matrix has no integer inverse in general."
+                    " Convert it first, e.g. `a.astype[Float64]()`."
+                ),
+            )
         remaining = -exponent
     else:
         base = view.to_matrix()
@@ -1740,7 +1808,16 @@ def _matrix_power_core[
     var base: Matrix[T]
     var remaining: Int
     if exponent < 0:
-        base = _inv_core[larger=larger](view)
+        comptime if T == BigInt:
+            raise ValueError(
+                function="matrix_power()",
+                message=(
+                    "An integer matrix has no integer inverse in general."
+                    " Convert it first, e.g. to a `Decimal` matrix."
+                ),
+            )
+        else:
+            base = _inv_core[larger=larger](view)
         remaining = -exponent
     else:
         base = view.to_matrix()
@@ -1807,6 +1884,31 @@ def matrix_power[
     )
 
 
+def _check_full_rank[
+    T: Copyable & Deinitable,
+    dtype: DType,
+    //,
+    size: def(T) thin -> Scalar[dtype],
+](R: Matrix[T], rows: Int) raises:
+    """Raises if a column of A is, up to rounding, a combination of the ones
+    before it. The diagonal of R is then negligible against the column."""
+    # Capped, or a tall matrix in a narrow type would never pass.
+    var eps = _machine_epsilon[dtype]()
+    var tol = min(Scalar[dtype](rows) * eps, sqrt(eps))
+    for k in range(R.ncols()):
+        var largest = Scalar[dtype](0)
+        for i in range(k + 1):
+            largest = max(largest, size(R[i, k]))
+        if size(R[k, k]) <= tol * largest:
+            raise ValueError(
+                function="lstsq()",
+                message=(
+                    "A does not have full column rank. Use `pinv(A) @ b` for"
+                    " the solution of smallest length."
+                ),
+            )
+
+
 def lstsq[
     dtype: DType, origin_a: Origin, origin_b: Origin, //
 ](
@@ -1817,6 +1919,11 @@ def lstsq[
 
     Works for overdetermined systems (m >= n). For multiple right-hand
     sides, b should have shape (m x k).
+
+    Raises:
+        ValueError: If A has fewer rows than columns, if the shapes do not
+            match, or if a column of A is, up to rounding, a combination of the
+            others. `pinv(A) @ b` gives the shortest solution in that case.
     """
     var m = A.nrows()
     var n = A.ncols()
@@ -1841,6 +1948,8 @@ def lstsq[
     var qr_result = qr(A)
     ref Q = qr_result[0]
     ref R = qr_result[1]
+
+    _check_full_rank[size=_abs_scalar[dtype]](R, m)
 
     # Compute Q^T b (m×m transposed @ m×k = m×k).
     # We only need the first n rows of Q^T b.
@@ -1927,6 +2036,8 @@ def lstsq[
     var qr_result = qr(A)
     ref Q = qr_result[0]
     ref R = qr_result[1]
+
+    _check_full_rank[size=_abs_complex[d]](R, m)
 
     # (Q^H b), of which only the first n rows are needed.
     var qhb_data = List[Complex[d]](length=n * k, fill=Complex[d].zero())
@@ -2349,6 +2460,19 @@ def _svd_real_core[
                     var x = w[j * rows + i] / largest
                     scaled += x * x
                 norms[j] = largest * sqrt(scaled)
+    # Each rotation leaves V's columns off unit length by a rounding error, and
+    # W's by the same factor. Divide both by it.
+    for j in range(cols):
+        var s = Scalar[dtype](0)
+        for i in range(cols):
+            s += v[j * cols + i] * v[j * cols + i]
+        s = sqrt(s)
+        norms[j] /= s
+        for i in range(cols):
+            v[j * cols + i] /= s
+        for i in range(rows):
+            w[j * rows + i] /= s
+
     var order = _descending_order(norms)
     var least_norm = sqrt(negligible)
 
@@ -2651,7 +2775,7 @@ def svd[
 
     The element type must be floating-point: the method takes square roots,
     and an integer matrix would be truncated. Integer dtypes are refused at
-    compile time; convert first, e.g. `m.astype[DType.float64]()`.
+    compile time; convert first, e.g. `m.astype[Float64]()`.
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
@@ -2672,7 +2796,7 @@ def svd[
     comptime assert dtype.is_floating_point(), (
         "svd needs a floating-point element type: it takes square roots, and"
         " an integer matrix would be truncated. Convert first, e.g."
-        " `m.astype[DType.float64]()`."
+        " `m.astype[Float64]()`."
     )
     var m = view.nrows()
     var n = view.ncols()
@@ -3076,7 +3200,7 @@ def _norm_scalar[
     origin: Origin,
     //,
     size: def(T) thin -> Scalar[dtype],
-    squared_size: def(T) thin -> Scalar[dtype],
+    squared_size: def(T) thin -> Scalar[accumulator_dtype[dtype]()],
 ](view: MatrixView[T, origin], ord: String) raises -> Scalar[dtype]:
     """Computes the norm named by `ord` when the result is a `Scalar`.
 
@@ -3085,7 +3209,7 @@ def _norm_scalar[
         dtype: The dtype of the result.
         origin: The origin of the operand.
         size: Returns the absolute value or magnitude of an element.
-        squared_size: Returns the square of `size`, without a square root.
+        squared_size: Returns the square of `size`, widened before squaring.
 
     Args:
         view: The matrix or view to measure.
@@ -3099,22 +3223,23 @@ def _norm_scalar[
             rows to take the smallest sum of.
     """
     if ord == "fro":
-        var acc: Scalar[dtype] = 0
+        var acc = Scalar[accumulator_dtype[dtype]()](0)
         for i in range(view.nrows()):
             for j in range(view.ncols()):
                 acc += squared_size(view[i, j])
-        return sqrt(acc)
+        return sqrt(acc).cast[dtype]()
 
     var over_columns, take_max, lanes, lane_len = _norm_lanes(
         ord, view.nrows(), view.ncols()
     )
     var best: Scalar[dtype] = 0
     for lane in range(lanes):
-        var s: Scalar[dtype] = 0
+        var acc = Scalar[accumulator_dtype[dtype]()](0)
         for k in range(lane_len):
             var i = k if over_columns else lane
             var j = lane if over_columns else k
-            s += size(view[i, j])
+            acc += size(view[i, j]).cast[accumulator_dtype[dtype]()]()
+        var s = acc.cast[dtype]()
         # A NaN wins, as in NumPy and in `max` and `min`. Every comparison with
         # a NaN is false, so `s != s` is what spots one, and once `best` is a
         # NaN no later `s` can replace it.
@@ -3183,8 +3308,10 @@ def _abs_scalar[dtype: DType](x: Scalar[dtype]) -> Scalar[dtype]:
     return abs(x)
 
 
-def _square_scalar[dtype: DType](x: Scalar[dtype]) -> Scalar[dtype]:
-    """Returns `x * x`.
+def _square_scalar[
+    dtype: DType
+](x: Scalar[dtype]) -> Scalar[accumulator_dtype[dtype]()]:
+    """Returns `x * x`, computed in the wider dtype.
 
     Parameters:
         dtype: The dtype of the element.
@@ -3195,7 +3322,8 @@ def _square_scalar[dtype: DType](x: Scalar[dtype]) -> Scalar[dtype]:
     Returns:
         The square.
     """
-    return x * x
+    var wide = x.cast[accumulator_dtype[dtype]()]()
+    return wide * wide
 
 
 def _abs_complex[d: DType](z: Complex[d]) -> Scalar[d]:
@@ -3213,8 +3341,8 @@ def _abs_complex[d: DType](z: Complex[d]) -> Scalar[d]:
     return z.norm()
 
 
-def _square_complex[d: DType](z: Complex[d]) -> Scalar[d]:
-    """Returns the squared magnitude of a complex element.
+def _square_complex[d: DType](z: Complex[d]) -> Scalar[accumulator_dtype[d]()]:
+    """Returns the squared magnitude, computed in the wider dtype.
 
     Parameters:
         d: The component dtype.
@@ -3225,7 +3353,7 @@ def _square_complex[d: DType](z: Complex[d]) -> Scalar[d]:
     Returns:
         `re*re + im*im`.
     """
-    return z.squared_norm()
+    return _square_scalar(z.re()) + _square_scalar(z.im())
 
 
 def norm[
@@ -3284,7 +3412,7 @@ def norm[
                 + ord
                 + "' needs a floating-point element type: an integer square"
                 " root truncates. Convert first, e.g."
-                " `m.astype[DType.float64]()`.",
+                " `m.astype[Float64]()`.",
             )
     else:
         if ord in ("2", "-2", "nuc"):
@@ -3478,7 +3606,7 @@ def cond[
     """
     comptime assert dtype.is_floating_point(), (
         "cond needs a floating-point element type: it calls svd. Convert"
-        " first, e.g. `m.astype[DType.float64]()`."
+        " first, e.g. `m.astype[Float64]()`."
     )
     for i in range(view.nrows()):
         for j in range(view.ncols()):
@@ -3591,7 +3719,7 @@ def matrix_rank[
     """
     comptime assert dtype.is_floating_point(), (
         "matrix_rank needs a floating-point element type: it calls svd."
-        " Convert first, e.g. `m.astype[DType.float64]()`."
+        " Convert first, e.g. `m.astype[Float64]()`."
     )
     var usv = svd(view, full_matrices=False)
     return _rank_from_singular[dtype](
@@ -3696,7 +3824,7 @@ def pinv[
     """
     comptime assert dtype.is_floating_point(), (
         "pinv needs a floating-point element type: it calls svd. Convert"
-        " first, e.g. `m.astype[DType.float64]()`."
+        " first, e.g. `m.astype[Float64]()`."
     )
     var m = view.nrows()
     var n = view.ncols()

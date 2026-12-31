@@ -1,5 +1,6 @@
 #!/bin/bash
-set -e  # Exit immediately if any command fails
+set -uo pipefail
+cd "$(dirname "$0")/.."
 
 # Linamo does not compile without decimo --- the matrix types name
 # `decimo.Numeric` --- so `tools/ensure_decimo.sh` has to have run. It normally
@@ -10,19 +11,32 @@ if [[ ! -d temp ]]; then
     echo "decimo has not been resolved. Run 'pixi run decimo' first." >&2
     exit 1
 fi
-INCLUDES=(-I src -I temp)
 
-# Find and run all test files recursively in the tests directory
-find tests -name "test_*.mojo" -type f | sort | while read f; do
-    echo "=========================================="
-    echo "Running: $f"
-    echo "=========================================="
-    pixi run mojo run "${INCLUDES[@]}" -D ASSERT=all "$f"
-done
+# Every file runs even if an earlier one fails, JOBS files at a time. One takes
+# up to about 1 GB of memory, most of it in the compiler.
+export JOBS=${JOBS:-3}
 
-bash ./tests/test_compile_fail.sh
+run_one() {
+    local output
+    if output=$(pixi run mojo run -I src -I temp -D ASSERT=all "$1" 2>&1); then
+        echo "ok    $1"
+    else
+        echo "FAIL  $1"
+        echo "$output"
+        return 1
+    fi
+}
+export -f run_one
 
-echo ""
-echo "=========================================="
+files=$(find tests -name "test_*.mojo" -type f | sort)
+[[ -n $files ]] || { echo "No test files found" >&2; exit 1; }
+
+failed=0
+xargs -P "$JOBS" -n 1 bash -c 'run_one "$1"' _ <<< "$files" || failed=1
+bash ./tests/test_rejected.sh || failed=1
+
+if [[ $failed -ne 0 ]]; then
+    echo "Some tests failed: see the lines marked FAIL above." >&2
+    exit 1
+fi
 echo "All tests passed!"
-echo "=========================================="

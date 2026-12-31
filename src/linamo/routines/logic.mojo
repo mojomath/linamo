@@ -154,9 +154,9 @@ def greater[
 
 def scalar_greater[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than comparison of a matrix view against a scalar.
     """
     return _scalar_compare_view[func=Scalar[dtype].__gt__](mat, scalar)
@@ -179,9 +179,9 @@ def greater_equal[
 
 def scalar_greater_equal[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than-or-equal comparison of a matrix view against a scalar.
     """
     return _scalar_compare_view[func=Scalar[dtype].__ge__](mat, scalar)
@@ -204,9 +204,9 @@ def less[
 
 def scalar_less[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than comparison of a matrix view against a scalar."""
     return _scalar_compare_view[func=Scalar[dtype].__lt__](mat, scalar)
 
@@ -228,9 +228,9 @@ def less_equal[
 
 def scalar_less_equal[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than-or-equal comparison of a matrix view against a scalar.
     """
     return _scalar_compare_view[func=Scalar[dtype].__le__](mat, scalar)
@@ -253,9 +253,9 @@ def equal[
 
 def scalar_equal[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise equality comparison of a matrix view against a scalar."""
     return _scalar_compare_view[func=Scalar[dtype].__eq__](mat, scalar)
 
@@ -277,9 +277,9 @@ def not_equal[
 
 def scalar_not_equal[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise inequality comparison of a matrix view against a scalar."""
     return _scalar_compare_view[func=Scalar[dtype].__ne__](mat, scalar)
 
@@ -397,7 +397,7 @@ def _scalar_isclose_view[
     rtol: Scalar[dtype],
     atol: Scalar[dtype],
     equal_nan: Bool,
-) -> Matrix[Scalar[DType.bool]]:
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Core element-wise closeness test of a MatrixView against a scalar.
 
     The scalar is the reference operand, so the test is
@@ -491,7 +491,7 @@ def scalar_isclose[
     rtol: Scalar[dtype] = 1e-5,
     atol: Scalar[dtype] = 1e-8,
     equal_nan: Bool = False,
-) -> Matrix[Scalar[DType.bool]]:
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Returns an element-wise mask of closeness to a single value.
 
     Parameters:
@@ -649,9 +649,9 @@ def logical_and[
 
 def scalar_logical_and[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise conjunction of a matrix view with a single value."""
     return _scalar_compare_view[func=_logical_and_element[dtype]](mat, scalar)
 
@@ -668,9 +668,9 @@ def logical_or[
 
 def scalar_logical_or[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise disjunction of a matrix view with a single value."""
     return _scalar_compare_view[func=_logical_or_element[dtype]](mat, scalar)
 
@@ -688,16 +688,18 @@ def logical_xor[
 
 def scalar_logical_xor[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise exclusive disjunction with a single value."""
     return _scalar_compare_view[func=_logical_xor_element[dtype]](mat, scalar)
 
 
 def logical_not[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin]) -> Matrix[Scalar[DType.bool]]:
+](mat: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
     """Element-wise negation: True where the operand is zero.
 
     Negating truthiness is testing against zero, so this is the scalar
@@ -720,50 +722,6 @@ def logical_not[
 
 # The non-raising routines again for a `Matrix`, so that `m = logical_not(m)`
 # compiles. See the note at `transpose` in `routines/linalg.mojo`.
-
-
-def scalar_logical_and[
-    dtype: DType, //
-](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
-    """Element-wise conjunction of a matrix with a single value."""
-    return scalar_logical_and(mat.view(), scalar)
-
-
-def scalar_logical_or[
-    dtype: DType, //
-](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
-    """Element-wise disjunction of a matrix with a single value."""
-    return scalar_logical_or(mat.view(), scalar)
-
-
-def scalar_logical_xor[
-    dtype: DType, //
-](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
-    """Element-wise exclusive disjunction of a matrix with a single value."""
-    return scalar_logical_xor(mat.view(), scalar)
-
-
-def logical_not[
-    dtype: DType, //
-](mat: Matrix[Scalar[dtype]]) -> Matrix[Scalar[DType.bool]]:
-    """Element-wise negation of a matrix: True where the element is zero.
-
-    Parameters:
-        dtype: The data type of the matrix elements.
-
-    Args:
-        mat: The matrix to negate.
-
-    Returns:
-        A boolean matrix of the same shape as `mat`.
-    """
-    return logical_not(mat.view())
 
 
 # ===---------------------------------------------------------------------- ===#

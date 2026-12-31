@@ -89,9 +89,42 @@ def layout_fits_buffer(
     Returns:
         True if every index is in range.
     """
+    if nrows < 0 or ncols < 0:
+        return False
     if nrows == 0 or ncols == 0:
         return True
-    return (nrows - 1) * row_stride + (ncols - 1) * col_stride < length
+    return (
+        nrows <= length // ncols
+        and (nrows - 1) * row_stride + (ncols - 1) * col_stride < length
+    )
+
+
+@always_inline
+def view_fits_buffer(
+    nrows: Int,
+    ncols: Int,
+    row_stride: Int,
+    col_stride: Int,
+    offset: Int,
+    length: Int,
+) -> Bool:
+    """Checks that a view, whose strides may be negative, stays in a buffer."""
+    if nrows < 0 or ncols < 0:
+        return False
+    if nrows == 0 or ncols == 0:
+        return True
+    if offset < 0 or offset >= length:
+        return False
+    # Bounded before the products below, which could wrap around otherwise.
+    if row_stride != 0 and nrows - 1 > length // abs(row_stride):
+        return False
+    if col_stride != 0 and ncols - 1 > length // abs(col_stride):
+        return False
+    var r = (nrows - 1) * row_stride
+    var c = (ncols - 1) * col_stride
+    var low = offset + min(r, 0) + min(c, 0)
+    var high = offset + max(r, 0) + max(c, 0)
+    return low >= 0 and high < length
 
 
 @always_inline

@@ -208,10 +208,10 @@ def test_solve_singular_raises() raises:
 def test_solve_nearly_singular_does_not_raise() raises:
     """Only an exact zero pivot raises, as in NumPy.
 
-    `0.1 * 0.6 - 0.2 * 0.3` misses zero by a rounding step in binary floating
-    point, so this matrix is not singular to the elimination.
+    The pivot left by the elimination is the spacing of `Float64` at 1, with or
+    without a fused multiply-add.
     """
-    var A = matrix[Float64]([[0.1, 0.2], [0.3, 0.6]])
+    var A = matrix[Float64]([[1.0, 1.0], [1.0, 1.0000000000000002]])
     var b = matrix[Float64]([[1.0], [1.0]])
     _ = solve(A, b)
 

@@ -14,16 +14,30 @@ This is a list of changes for the Linamo package.
 ### 🛠 Changed
 
 1. Linamo is published to [Mojo Forge](https://forge.mojolang.org), starting with v0.4.0. Earlier releases stay on the modular-community channel. Put `https://forge.mojolang.org` at the end of the `channels` list and run `pixi add linamo`. The package holds the source.
+1. `det` of a `BInt` matrix is exact.
+1. `sum`, `mean`, `variance`, `stddev`, `cov` and `norm` of a `Float32` or `Float16` matrix add up in `Float64` and round once at the end.
+1. `svd` is several times more accurate on large floating-point matrices.
 1. The in-place operators with a scalar accept an element of the same matrix, as in `a /= a[0, 0]`. Before, that did not compile.
 
 ### 🛠 Fixed
 
 1. `svd` returned 0 for a singular value smaller than about 1e-154 times the largest (in `float64`), because the squares of the column's entries underflowed. It now returns the value.
 1. A view that was used after its matrix was reassigned read freed memory. This is now a compile error, `use of invalidated interior reference`. The same goes for row and column iterators and for references to elements.
+1. `det`, `inv`, `solve`, `lu`, `cholesky`, `qr` and `lstsq` gave wrong numbers for an integer matrix, because its division truncates. They no longer compile for one. See "Breaking" below.
+1. The mean of a large `Float32` matrix could be off by more than 1%, and its variance by much more, because the rounding errors of the sum added up.
+1. `lstsq` returned very large numbers or NaN when the columns of A are linearly dependent. It now raises `ValueError` and names `pinv`.
+1. `from_numpy` and `to_numpy` gave wrong values for `Bool`, the unsigned integers, `Int` and a few other types, and could write past the end of the array for 128-bit integers. A type that NumPy does not have now raises.
+1. An index outside a view, such as `w[0, 3]` on a 2 x 2 view, read or wrote an element of the parent matrix. It now stops the program.
+1. The constructors of `Matrix` and `MatrixView` check in every build that the shape fits the buffer, so a wrong, negative or overflowing shape stops the program. Before, only a build with `-D ASSERT=all` checked, and other programs could read or write outside the buffer. `broadcast_to` raises on a negative shape.
+1. `qr` and `lstsq` were wrong or gave NaN for very small or very large elements, for example below about 1e-23 in `Float32`. The entries of R below the diagonal are now exactly zero.
+1. The division and magnitude of complex numbers no longer overflow or underflow for very large or very small values.
+1. `det` of a floating-point or complex matrix no longer overflows if only a partial product is out of range, and `lu` no longer loses a NaN below a zero pivot.
+1. `assert_matrices_close` accepted a finite value against an infinity, and integers whose difference wraps around.
 
 ### 💔 Breaking
 
-1. Because of that check, a view can no longer be used after its matrix was passed as a `mut` argument, which includes `a += b` with a matrix or view `b`, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += b`, `print(v)`. Slice again after the change. `a[i, j] = x`, `a += 1.0` and writes through `a.view_mut(...)` leave earlier views valid.
+1. `lu`, `det`, `solve`, `solve_lu`, `inv`, `cholesky`, `qr` and `lstsq` no longer compile for an integer matrix. Convert it first, as in `la.det(a.astype[Float64]())`. `det` still takes `BInt`, while `lu`, `solve`, `solve_lu` and `inv` do not. A negative `matrix_power` of an integer matrix raises.
+1. Because the use of a freed view is now an error, a view can no longer be used after its matrix was passed as a `mut` argument, which includes `a += b` with a matrix or view `b`, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += b`, `print(v)`. Slice again after the change. `a[i, j] = x`, `a += 1.0` and writes through `a.view_mut(...)` leave earlier views valid.
 1. For the same reason, assigning to a matrix the result of a non-raising function of its own view no longer compiles, as in `a = a[:, :] * 2.0`. Write `var t = a[:, :] * 2.0` and then `a = t^`. `a[0, 0] = a.unsafe_get(1, 1)` needs a temporary too; `a[0, 0] = a[1, 1]` does not. `a = a * 2.0`, `a = la.transpose(a)` and the other routines exported as `la.<name>` still take the matrix itself. The `scalar_*` routines that are only in `routines.math` and `routines.logic` do not: write `a = a * 2.0` for `a = scalar_mul(a, 2.0)`.
 1. An in-place operator with a scalar no longer compiles on a matrix in a `Dict`, as in `d["x"] += 1.0`. Write `ref m = d["x"]` and then `m += 1.0`.
 

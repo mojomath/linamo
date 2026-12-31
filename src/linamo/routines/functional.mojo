@@ -30,12 +30,23 @@ from linamo.types.matrix_iter import MatrixAxisIter
 from linamo.types.matrix_view import MatrixView
 
 
+def accumulator_dtype[dtype: DType]() -> DType:
+    """The dtype to add up `dtype` in: float64 for the narrower floats, whose
+    rounding errors would otherwise show in the result of a long sum."""
+    if dtype.is_floating_point():
+        return DType.float64
+    return dtype
+
+
 def fold[
     dtype: DType,
+    acc_dtype: DType,
     origin: Origin[mut=False],
     //,
-    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](v: MatrixView[Scalar[dtype], origin], init: Scalar[dtype]) -> Scalar[dtype]:
+    func: def(Scalar[acc_dtype], Scalar[dtype]) thin -> Scalar[acc_dtype],
+](v: MatrixView[Scalar[dtype], origin], init: Scalar[acc_dtype]) -> Scalar[
+    acc_dtype
+]:
     """Reduces every element of a view to a single scalar.
 
     The accumulator is threaded left to right in memory order, so `func` should

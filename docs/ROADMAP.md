@@ -1355,3 +1355,10 @@ call site keeps it.
 |            | `Matrix`, so that `a = transpose(a)` compiles. `a += 1.0` and |
 |            | the other scalar forms take `ref self`, which keeps views     |
 |            | valid. 884 tests, zero warnings.                              |
+| 2026-12-31 | Fixes to silently wrong results. Elimination refuses integers, |
+|            | which reverses the entry on `BigInt` above: the numbers were  |
+|            | wrong without an error. `det` over `BigInt` is exact, by      |
+|            | Bareiss. Narrow floats are added up in `Float64`. Layout      |
+|            | checks run in every build. New tests vary layout, dtype and   |
+|            | scale, and programs that must stop are checked with those     |
+|            | that must not compile. 917 tests, zero warnings.              |

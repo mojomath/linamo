@@ -212,10 +212,10 @@ comes back is not an inverse of anything:
 ```
 
 `Decimal` is the element type to reach for there. The routines that run
-elimination --- `lu`, `det`, `solve`, `inv`, `lstsq` --- divide, so they mean
-whatever `/` means on the element type: over `Decimal` that is a quotient at
-the type's precision, but over `BInt` it truncates, and elimination then
-returns whole numbers that are not the answer without raising. The
+elimination --- `lu`, `det`, `solve`, `inv` --- divide, and a `Decimal`
+quotient is rounded to the type's precision. Integer division truncates, so
+these routines do not compile over an integer matrix; convert it first, as in
+`a.astype[Float64]()`. Only `det` accepts `BInt`, and it is exact. The
 [manual](https://linamo.mojo-lang.com/arbitrary-precision) has the details.
 
 ### Complex elements

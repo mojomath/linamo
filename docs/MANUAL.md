@@ -736,7 +736,9 @@ Indexing with two integers yields a reference to the element, so it reads on
 the right of `=` and writes on the left. Indexing with two slices yields a
 `MatrixView`, always read-only.
 
-Both indices are checked, and an out-of-range index raises `IndexError`.
+Both indices are checked, and an out-of-range index raises `IndexError`. On a
+view they are checked against the shape of the view, and an index outside it
+stops the program.
 Negative indices are **not** supported — `A[-1, 0]` is an error, not the last
 row. This is deliberate: in a library where an index may also be a stride
 offset, silent wraparound hides bugs rather than saving keystrokes.
@@ -1442,8 +1444,19 @@ A singular matrix gives `det` of zero, while `inv`, `solve` and a negative
 type behaves this way. "Singular" means that elimination leaves an exact zero
 on U's diagonal, as in NumPy. A floating-point matrix that is singular on paper
 can miss that zero by a rounding step and is then solved, with answers as large
-as the rounding error makes them; the [README](../README.md) shows one. Over
-`Decimal` the same elimination reaches zero exactly and raises.
+as the rounding error makes them; the [README](../README.md) shows one.
+`Decimal` misses it less often, but its quotients are rounded too: `[[1, 2, 3],
+[4, 5, 6], [7, 8, 9]]` is singular, and its `det` is about `-6e-27`.
+
+These routines divide, so `lu`, `det`, `solve`, `solve_lu`, `inv`, `cholesky`,
+`qr` and `lstsq` do not compile over an integer matrix, where every quotient
+would be truncated. Convert it first, as in `la.det(a.astype[Float64]())`. The
+one exception is `det` over `BInt`, which is exact. `matrix_power` takes integer
+matrices, and raises if the exponent is negative.
+
+`lstsq` raises `ValueError` if a column of A is a combination of the others, up
+to rounding, as there is then no single answer. `la.pinv(A) @ b` gives the
+shortest one.
 
 `norm` takes the norm's name as a string, as `contiguous` takes `order`:
 `"fro"` (the default) is the Frobenius norm, `"1"` and `"-1"` the largest and
@@ -1631,8 +1644,9 @@ def main() raises:
 
 Both directions **copy**. The input array must be 2-D and non-empty, and the
 results are always C-contiguous regardless of the source's layout. The dtype is
-not inferred from the array — name it as a parameter, and the conversion raises
-if the array cannot supply it.
+not inferred from the array — name it as a parameter, and NumPy converts the
+values to it, so `from_numpy[Int32]` drops the fractions of a float array. A
+dtype that NumPy does not have, such as `Int128`, raises.
 
 There is no `to_ndarray` for NuMojo. NuMojo's own `Matrix` type is gone, and
 reproducing its N-dimensional array here would mean depending on it. You do not
@@ -1846,12 +1860,13 @@ var a = la.matrix[la.BInt]([[1, 2], [3, 4]])
 
 a + a               # element-wise, as for any other element type
 a @ a               # matrix multiplication, and `a * a` is the same call
-a**2                # repeated multiplication; `a**-1` inverts, see below
+a**2                # repeated multiplication
 a.mul(a)            # element-wise, the Hadamard product
 a * la.BInt(3)      # a value on either side of the operator
 a.transpose()       # only moves elements
 la.sort(a, 1)       # only compares them
 la.trace(a)         # the diagonal sum
+la.det(a)           # -2, exactly
 la.eye[la.BInt](3)  # asks `Numeric` for a zero and a one
 
 la.from_string[la.BInt]("[[1, 2], [3, 4]]")  # asks `Parsable` to read it
@@ -1871,14 +1886,13 @@ m ** -1                  # the same matrix, through `matrix_power`
 la.solve(m, la.from_string[la.Dec128]("[[1], [1]]"))
 ```
 
-These four divide, so they mean whatever `/` means on the element type.
-`Decimal128` and `BigDecimal` give a quotient rounded to the type's precision,
-which is an ordinary approximate answer carrying more digits than `Float64`
-would — a `BigDecimal` inverse is *not* exact, it is exact to 28 significant
-digits. `BigInt` truncates toward zero, and an integer matrix has no integer
-inverse in general, so elimination over `BigInt` compiles, runs, raises
-nothing, and returns whole numbers that are not the answer. Nothing in the
-signature stops you; a decimal element type is what these routines are for.
+These four divide, and a `Decimal128` or `BigDecimal` quotient is rounded to
+the type's precision. The answer is approximate, with more digits than
+`Float64` gives: a `BigDecimal` inverse is right to about 28 significant digits.
+`BigInt` division truncates, and the inverse of an integer matrix is made of
+fractions, so `lu`, `solve` and `inv` do not compile over `BigInt`, and `a**-1`
+raises. `det` does work: a determinant of integers is an integer, and it is
+computed exactly.
 
 The element types Linamo re-exports are exactly those that conform to
 `decimo.Numeric`, under both of Decimo's spellings. All three also conform to
@@ -2059,7 +2073,7 @@ no user of complex numbers expects. Sort by a real key instead — `norm()` is
 usually the one meant.
 
 Partial pivoting inside `lu`, `det`, `solve`, `inv` and `matrix_power` does
-rank candidates, but it ranks them by `|z|`, which is a real number and does
+rank candidates, but it ranks them by `|re| + |im|`, which is a real number and does
 have an order. That is why elimination works where sorting does not.
 
 `isclose` and `allclose` are scalar-only, as is the SIMD `load`/`store` family:

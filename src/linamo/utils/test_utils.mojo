@@ -7,6 +7,7 @@ Provides assertion functions for comparing matrices, including:
 - `assert_matrices_close()`: Approximate comparison with configurable tolerances.
 """
 
+from std.math import isfinite
 from std.testing import assert_true
 
 from linamo.types.matrix import Matrix
@@ -79,7 +80,8 @@ def assert_matrices_close[
 ) raises:
     """Assert two matrices have the same shape and approximately equal elements.
 
-    Uses the formula: |a - b| <= atol + rtol * |b| for each element.
+    Uses the formula: |a - b| <= atol + rtol * |b| for each element. An infinity
+    matches only itself, and a NaN matches nothing.
     Works with any memory layout (C-contiguous or F-contiguous).
 
     Parameters:
@@ -112,14 +114,17 @@ def assert_matrices_close[
         for j in range(a.ncols()):
             var va = a._data[i * a.row_stride() + j * a.col_stride()]
             var vb = b._data[i * b.row_stride() + j * b.col_stride()]
-            var diff = Float64(va - vb)
-            if diff < 0:
-                diff = -diff
-            var abs_vb = Float64(vb)
-            if abs_vb < 0:
-                abs_vb = -abs_vb
+            if va == vb:
+                continue
+            # Widened before the subtraction, which could wrap otherwise. With no
+            # tolerance the comparison above has decided already.
+            var x = Float64(va)
+            var y = Float64(vb)
             assert_true(
-                diff <= atol + rtol * abs_vb,
+                (rtol != 0 or atol != 0)
+                and isfinite(x)
+                and isfinite(y)
+                and abs(x - y) <= atol + rtol * abs(y),
                 msg=msg
                 + " element mismatch at ("
                 + String(i)

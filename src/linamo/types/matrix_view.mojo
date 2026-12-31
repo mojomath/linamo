@@ -16,7 +16,11 @@ from decimo import Numeric
 
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_iter import MatrixAxisIter
-from linamo.utils.indexing import get_offset, indices_within_bounds
+from linamo.utils.indexing import (
+    get_offset,
+    indices_within_bounds,
+    view_fits_buffer,
+)
 from linamo.utils.str import element_type_name
 from linamo.utils.formatting import (
     ELISION,
@@ -148,6 +152,12 @@ struct MatrixView[
             col_stride: The column stride for accessing elements.
             offset: The starting offset in the matrix data.
         """
+        debug_assert[assert_mode="safe"](
+            view_fits_buffer(
+                nrows, ncols, row_stride, col_stride, offset, len(buffer)
+            ),
+            "`MatrixView` layout overruns its buffer",
+        )
         self._data = buffer
         self._nrows = nrows
         self._ncols = ncols
@@ -232,10 +242,13 @@ struct MatrixView[
     ) -> ref[Self.origin] Self.ElementType:
         """Accesses an element of the matrix view using row and column indices.
         """
-        var index = (
-            self._offset + row * self._row_stride + col * self._col_stride
+        debug_assert[assert_mode="safe"](
+            indices_within_bounds(row, col, self._nrows, self._ncols),
+            "`MatrixView` index out of bounds",
         )
-        return self._data[index]
+        return self._data.unsafe_ptr().unsafe_offset(
+            self._offset + row * self._row_stride + col * self._col_stride
+        )[]
 
     # [Mojo Miji]
     # `ImmOrigin(Self.origin)` demotes the origin to a read-only one, so a view
@@ -409,7 +422,7 @@ struct MatrixView[
             row < 0
             or row >= self._nrows
             or col < 0
-            or col + width > self._ncols
+            or col > self._ncols - width
         ):
             raise IndexError(
                 function="MatrixView.load[width](self, row: Int, col: Int)",
@@ -462,7 +475,7 @@ struct MatrixView[
             1,
         )
 
-    def transpose(self) -> Matrix[Self.T]:
+    def transpose(self) raises Never -> Matrix[Self.T]:
         """Returns the transpose of this view as a new owning matrix.
 
         The result is C-contiguous regardless of this view's layout.
@@ -485,7 +498,7 @@ struct MatrixView[
     # overload is what tells the compiler which one it is in.
     def conj_transpose(
         self,
-    ) -> Matrix[Self.T] where not conforms_to(Self.T, Conjugable):
+    ) raises Never -> Matrix[Self.T] where not conforms_to(Self.T, Conjugable):
         """Returns the conjugate transpose of this matrix.
 
         This element type is its own conjugate, so this is `transpose()`. It
@@ -499,7 +512,7 @@ struct MatrixView[
 
     def conj_transpose(
         self,
-    ) -> Matrix[Self.T] where conforms_to(Self.T, Conjugable):
+    ) raises Never -> Matrix[Self.T] where conforms_to(Self.T, Conjugable):
         """Returns the conjugate transpose of this matrix.
 
         Element `[i, j]` of the result is the conjugate of element `[j, i]`
@@ -645,7 +658,7 @@ struct MatrixView[
 
     def __neg__[
         d: DType, //
-    ](self) -> Matrix[Scalar[d]] where Self.T == Scalar[d]:
+    ](self) raises Never -> Matrix[Scalar[d]] where Self.T == Scalar[d]:
         """Negates every element."""
         return linamo.routines.math.scalar_rsub(
             self._as_simd[d](), Scalar[d](0)
@@ -667,7 +680,7 @@ struct MatrixView[
 
     def mul[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Multiplies every element by a scalar, the same as `*`."""
@@ -685,7 +698,7 @@ struct MatrixView[
 
     def div[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Divides every element by a scalar, the same as `/`."""
@@ -717,7 +730,7 @@ struct MatrixView[
 
     def __add__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Adds a scalar to every element of the view."""
@@ -727,7 +740,7 @@ struct MatrixView[
 
     def __sub__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Subtracts a scalar from every element of the view."""
@@ -737,7 +750,7 @@ struct MatrixView[
 
     def __mul__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Multiplies every element by a scalar of the view."""
@@ -747,7 +760,7 @@ struct MatrixView[
 
     def __truediv__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Divides every element by a scalar of the view."""
@@ -757,7 +770,7 @@ struct MatrixView[
 
     def __floordiv__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Floor-divides every element by a scalar of the view."""
@@ -767,7 +780,7 @@ struct MatrixView[
 
     def __mod__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Takes every element modulo a scalar of the view."""
@@ -817,7 +830,7 @@ struct MatrixView[
 
     def __radd__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Adds every element of the view to a scalar (`scalar + view`)."""
@@ -827,7 +840,7 @@ struct MatrixView[
 
     def __rmul__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Multiplies a scalar by every element (`scalar * view`)."""
@@ -837,7 +850,7 @@ struct MatrixView[
 
     def __rsub__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Subtracts every element of the view from a scalar (`scalar - view`).
@@ -848,7 +861,7 @@ struct MatrixView[
 
     def __rtruediv__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[d]] where (
+    ](self, other: Self.ElementType) raises Never -> Matrix[Scalar[d]] where (
         Self.T == Scalar[d]
     ):
         """Divides a scalar by every element of the view (`scalar / view`)."""
@@ -1017,9 +1030,9 @@ struct MatrixView[
 
     def __lt__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise less-than comparison against a scalar."""
         return linamo.routines.logic.scalar_less(
             self._as_simd[d](), rebind[Scalar[d]](other)
@@ -1038,9 +1051,9 @@ struct MatrixView[
 
     def __le__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise less-than-or-equal comparison against a scalar."""
         return linamo.routines.logic.scalar_less_equal(
             self._as_simd[d](), rebind[Scalar[d]](other)
@@ -1058,9 +1071,9 @@ struct MatrixView[
 
     def __gt__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise greater-than comparison against a scalar."""
         return linamo.routines.logic.scalar_greater(
             self._as_simd[d](), rebind[Scalar[d]](other)
@@ -1079,9 +1092,9 @@ struct MatrixView[
 
     def __ge__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise greater-than-or-equal comparison against a scalar."""
         return linamo.routines.logic.scalar_greater_equal(
             self._as_simd[d](), rebind[Scalar[d]](other)
@@ -1099,9 +1112,9 @@ struct MatrixView[
 
     def __eq__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise equality comparison against a scalar."""
         return linamo.routines.logic.scalar_equal(
             self._as_simd[d](), rebind[Scalar[d]](other)
@@ -1119,9 +1132,9 @@ struct MatrixView[
 
     def __ne__[
         d: DType, //
-    ](self, other: Self.ElementType) -> Matrix[Scalar[DType.bool]] where (
-        Self.T == Scalar[d]
-    ):
+    ](self, other: Self.ElementType) raises Never -> Matrix[
+        Scalar[DType.bool]
+    ] where (Self.T == Scalar[d]):
         """Element-wise inequality comparison against a scalar."""
         return linamo.routines.logic.scalar_not_equal(
             self._as_simd[d](), rebind[Scalar[d]](other)

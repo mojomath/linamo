@@ -143,6 +143,8 @@ struct Complex[d: DType](
         Returns:
             `sqrt(re*re + im*im)`.
         """
+        comptime if Self.d.is_floating_point():
+            return std.math.hypot(self._value.re, self._value.im)
         return self._value.norm()
 
     @always_inline
@@ -243,10 +245,29 @@ struct Complex[d: DType](
         # yields an infinity or a NaN rather than an error. `Numeric` promises
         # a raise, and every other element type in this library raises here, so
         # the check belongs on this side of the forward.
-        if other._value.squared_norm() == 0:
+        var re = other._value.re
+        var im = other._value.im
+        if re == 0 and im == 0:
             raise ValueError(
                 function="Complex.__truediv__()",
                 message="Division by zero.",
+            )
+        # Both sides are scaled by the power of two that brings the divisor just
+        # below 1/2, so that its square neither overflows nor underflows. The scaling is
+        # exact.
+        comptime if Self.d.is_floating_point():
+            # Two factors, since 2^e alone can be out of range.
+            var e = (
+                -std.math.frexp(max(abs(re), abs(im)))[1].cast[DType.int32]()
+                - 1
+            )
+            var s = std.math.ldexp(Scalar[Self.d](1), e // 2)
+            var t = std.math.ldexp(Scalar[Self.d](1), e - e // 2)
+            return Self(
+                ComplexScalar[Self.d](
+                    self._value.re * s * t, self._value.im * s * t
+                )
+                / ComplexScalar[Self.d](re * s * t, im * s * t)
             )
         return Self(self._value / other._value)
 

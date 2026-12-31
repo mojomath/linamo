@@ -194,17 +194,16 @@ struct Matrix[T: Copyable & Deinitable](
     # constructors below are the only place they can be established.
     #
     # `layout_fits_buffer` is the easier one. `row_stride = 100` over a
-    # six-element buffer indexes past the end, which `List` catches under
-    # `-D ASSERT=all` and is undefined in release. `layout_is_dense` is the
+    # six-element buffer indexes past the end. `layout_is_dense` is the
     # subtler one: `row_stride = 0` makes every row the same row, so
     # `m[0, 0] = 5` silently also writes `m[1, 0]`. That is a legitimate state
     # for a `MatrixView` (it is what `broadcast_to` produces) and never
     # for a matrix that owns its buffer, which is why the check lives here and
     # not on the view.
     #
-    # `debug_assert` costs nothing in release, so this is a statement of the
-    # invariant that the test suite executes rather than a runtime tax. The
-    # copying and moving constructors below take their layout from a matrix
+    # The element access and the SIMD kernels go through raw pointers and trust
+    # the layout, so these checks are the only guard and run in every build. They
+    # cost a few integer operations per matrix. The copying and moving constructors below take their layout from a matrix
     # that already satisfies both, so they have nothing to establish.
 
     def __init__(
@@ -215,15 +214,15 @@ struct Matrix[T: Copyable & Deinitable](
         row_stride: Int,
         col_stride: Int,
     ):
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_is_dense(nrows, ncols, row_stride, col_stride),
-            "Debug assertion failed: `Matrix` layout is not C- or F-major",
+            "`Matrix` layout is not C- or F-major",
         )
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_fits_buffer(
                 nrows, ncols, row_stride, col_stride, len(buffer)
             ),
-            "Debug assertion failed: `Matrix` layout overruns its buffer",
+            "`Matrix` layout overruns its buffer",
         )
         self._data = buffer^
         self._nrows = nrows
@@ -240,15 +239,15 @@ struct Matrix[T: Copyable & Deinitable](
         row_stride: Int,
         col_stride: Int,
     ) where (Self.T == Scalar[d]):
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_is_dense(nrows, ncols, row_stride, col_stride),
-            "Debug assertion failed: `Matrix` layout is not C- or F-major",
+            "`Matrix` layout is not C- or F-major",
         )
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_fits_buffer(
                 nrows, ncols, row_stride, col_stride, nrows * ncols
             ),
-            "Debug assertion failed: `Matrix` layout overruns its buffer",
+            "`Matrix` layout overruns its buffer",
         )
         # `0` is a value only a numeric type has, so it is spelled as a
         # `Scalar[d]` and restated as `Self.T` --- a rebind of one element,
@@ -278,15 +277,15 @@ struct Matrix[T: Copyable & Deinitable](
         row_stride: Int,
         col_stride: Int,
     ) where conforms_to(Self.T, Numeric):
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_is_dense(nrows, ncols, row_stride, col_stride),
-            "Debug assertion failed: `Matrix` layout is not C- or F-major",
+            "`Matrix` layout is not C- or F-major",
         )
-        debug_assert(
+        debug_assert[assert_mode="safe"](
             layout_fits_buffer(
                 nrows, ncols, row_stride, col_stride, nrows * ncols
             ),
-            "Debug assertion failed: `Matrix` layout overruns its buffer",
+            "`Matrix` layout overruns its buffer",
         )
         self._data = List[Self.ElementType](
             length=nrows * ncols, fill=Self.T.zero()
@@ -414,7 +413,7 @@ struct Matrix[T: Copyable & Deinitable](
             initial_offset=0,
         )
 
-    def unsafe_get(self, row: Int, col: Int) -> Self.ElementType:
+    def unsafe_get(self, row: Int, col: Int) raises Never -> Self.ElementType:
         """Gets the element at the specified indices without bounds checking.
 
         This method is unsafe because it does not perform bounds checking on
@@ -572,7 +571,7 @@ struct Matrix[T: Copyable & Deinitable](
             row < 0
             or row >= self._nrows
             or col < 0
-            or col + width > self._ncols
+            or col > self._ncols - width
         ):
             raise IndexError(
                 function="Matrix.load[width](self, row: Int, col: Int)",
@@ -620,7 +619,7 @@ struct Matrix[T: Copyable & Deinitable](
             row < 0
             or row >= self._nrows
             or col < 0
-            or col + width > self._ncols
+            or col > self._ncols - width
         ):
             raise IndexError(
                 function="Matrix.store[width](mut self, row, col, value)",

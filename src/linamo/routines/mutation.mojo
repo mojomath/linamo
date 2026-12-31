@@ -84,7 +84,7 @@ def store[
     Raises:
         IndexError: If the run would leave the view.
     """
-    if row < 0 or row >= view.nrows() or col < 0 or col + width > view.ncols():
+    if row < 0 or row >= view.nrows() or col < 0 or col > view.ncols() - width:
         raise IndexError(
             function="store[width](view, row: Int, col: Int, value)",
             message="SIMD store runs past the end of the view.",

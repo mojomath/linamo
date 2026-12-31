@@ -888,36 +888,36 @@ def div[
 
 def scalar_add[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Adds a scalar to every element of a matrix or view."""
     return _scalar_elementwise_view[func=Scalar[dtype].__add__](mat, scalar)
 
 
 def scalar_sub[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Subtracts a scalar from every element of a matrix or view."""
     return _scalar_elementwise_view[func=Scalar[dtype].__sub__](mat, scalar)
 
 
 def scalar_mul[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Multiplies every element of a matrix view by a scalar."""
     return _scalar_elementwise_view[func=Scalar[dtype].__mul__](mat, scalar)
 
 
 def scalar_div[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Divides every element of a matrix view by a scalar."""
     return _scalar_elementwise_view[func=Scalar[dtype].__truediv__](mat, scalar)
 
@@ -1126,9 +1126,9 @@ def pow[
 
 def scalar_floordiv[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Floor-divides every element of a matrix view by a scalar."""
     return _scalar_elementwise_view[func=Scalar[dtype].__floordiv__](
         mat, scalar
@@ -1137,9 +1137,9 @@ def scalar_floordiv[
 
 def scalar_mod[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Takes every element of a matrix view modulo a scalar."""
     return _scalar_elementwise_view[func=Scalar[dtype].__mod__](mat, scalar)
 
@@ -1163,9 +1163,9 @@ def scalar_pow[
 
 def scalar_rsub[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Subtracts every element of a matrix view from a scalar (`scalar - mat`).
     """
     return _scalar_elementwise_view[func=_rsub_op[dtype]](mat, scalar)
@@ -1173,9 +1173,9 @@ def scalar_rsub[
 
 def scalar_rdiv[
     dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Divides a scalar by every element of a matrix view (`scalar / mat`)."""
     return _scalar_elementwise_view[func=_rdiv_op[dtype]](mat, scalar)
 

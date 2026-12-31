@@ -7,10 +7,9 @@ through the same names a `Matrix[Float64]` uses. What the element type buys is
 the arithmetic underneath: a decimal quotient rounded to the type's precision
 rather than to 53 bits.
 
-`BigInt` reaches the same routines --- nothing in the bound excludes it --- but
-its `/` truncates toward zero and an integer matrix has no integer inverse in
-general, so the answers are only meaningful in the special cases where no
-truncation happens. The last section pins both sides of that down.
+`BigInt` division truncates, so `lu`, `solve` and `inv` refuse it at compile
+time (see tests/compile_fail). `det` is exact over it, since a determinant of
+integers is an integer and can be computed without a rounded quotient.
 """
 
 import std.testing as testing
@@ -170,32 +169,61 @@ def test_pow_minus_one_of_a_singular_matrix_raises() raises:
 
 
 # ===----------------------------------------------------------------------===#
-# `BigInt` reaches these routines, and mostly should not
+# `BigInt`
 # ===----------------------------------------------------------------------===#
 
 
-def test_bigint_inverts_a_unimodular_matrix_correctly() raises:
-    """Where the elimination never truncates, the integer answer is right."""
-    var a = la.matrix[BInt]([[1, 1], [0, 1]])
-    var x = la.inv(a)
-    testing.assert_equal(String(x[0, 0]), "1")
-    testing.assert_equal(String(x[0, 1]), "-1")
-    testing.assert_equal(String(x[1, 0]), "0")
-    testing.assert_equal(String(x[1, 1]), "1")
+def _cofactor_det(a: la.Matrix[BInt]) raises -> BInt:
+    """Expands along the first row, which needs no division."""
+    var n = a.nrows()
+    if n == 1:
+        return a[0, 0].copy()
+    var total = BInt(0)
+    for skipped in range(n):
+        var rest = List[BInt]()
+        for i in range(1, n):
+            for j in range(n):
+                if j != skipped:
+                    rest.append(a[i, j].copy())
+        var minor = la.matrix[BInt](flat_list=rest^, nrows=n - 1, ncols=n - 1)
+        var term = a[0, skipped] * _cofactor_det(minor)
+        total = total + term if skipped % 2 == 0 else total - term
+    return total^
 
 
-def test_bigint_truncation_makes_the_general_answer_wrong() raises:
-    """`BigInt` division truncates, so elimination over it is not linear algebra.
+def test_bigint_det_is_exact() raises:
+    """The determinant matches the cofactor expansion on random matrices."""
+    la.seed(7)
+    for k in range(60):
+        var n = k % 5 + 1
+        var values = la.rand[Int64](n, n, -9, 9)
+        var data = List[BInt]()
+        for i in range(n):
+            for j in range(n):
+                data.append(BInt(Int(values[i, j])))
+        var a = la.matrix[BInt](flat_list=data^, nrows=n, ncols=n)
+        testing.assert_equal(String(la.det(a)), String(_cofactor_det(a)))
 
-    `[[1, 2], [3, 4]]` has determinant -2. Partial pivoting divides 1 by 3,
-    gets 0 rather than a third, and the factorisation that follows describes a
-    different matrix. Nothing raises; the number is simply not the answer. A
-    decimal element type is what these routines are for.
-    """
-    var a = la.matrix[BInt]([[1, 2], [3, 4]])
-    testing.assert_true(
-        la.det(a) != BInt(-2), "truncated elimination misses the determinant"
+
+def test_bigint_det_edges() raises:
+    """A zero pivot needs a swap, and dependent rows give zero."""
+    testing.assert_equal(
+        String(la.det(la.matrix[BInt]([[0, 1], [1, 0]]))), "-1"
     )
+    testing.assert_equal(String(la.det(la.matrix[BInt]([[1, 2], [2, 4]]))), "0")
+    testing.assert_equal(String(la.det(la.zeros[BInt](0, 0))), "1")
+    with testing.assert_raises():
+        _ = la.det(la.zeros[BInt](2, 3))
+
+
+def test_integer_matrix_powers() raises:
+    """A positive power is exact, and a negative one raises."""
+    var a = la.matrix[BInt]([[1, 1], [1, 0]])
+    testing.assert_equal(String((a**90)[0, 1]), "2880067194370816120")
+    with testing.assert_raises(contains="no integer inverse"):
+        _ = a**-1
+    with testing.assert_raises(contains="no integer inverse"):
+        _ = la.matrix[Int64]([[1, 1], [0, 1]]) ** -1
 
 
 def main() raises:

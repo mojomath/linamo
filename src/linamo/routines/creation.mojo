@@ -562,6 +562,9 @@ def empty[
         A new C-contiguous matrix of shape (nrows, ncols) with unspecified
         contents.
     """
+    debug_assert[assert_mode="safe"](
+        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
+    )
     return Matrix[Scalar[dtype]](
         buffer=List[Scalar[dtype]](unsafe_uninit_length=nrows * ncols),
         nrows=nrows,
@@ -583,7 +586,7 @@ def empty[
 
 def zeros_like[
     dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix of zeros with the same shape and dtype as `a`.
 
     Parameters:
@@ -601,7 +604,7 @@ def zeros_like[
 
 def ones_like[
     dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix of ones with the same shape and dtype as `a`.
 
     Parameters:
@@ -619,9 +622,9 @@ def ones_like[
 
 def full_like[
     dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin], fill_value: Scalar[dtype]) -> Matrix[
-    Scalar[dtype]
-]:
+](
+    a: MatrixView[Scalar[dtype], origin], fill_value: Scalar[dtype]
+) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix filled with `fill_value`, shaped and typed like `a`.
 
     Parameters:
@@ -640,7 +643,7 @@ def full_like[
 
 def empty_like[
     dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix shaped and typed like `a`, with unspecified contents.
 
     Parameters:
@@ -658,75 +661,6 @@ def empty_like[
 
 # The same four for a `Matrix`, so that `a = zeros_like(a)` compiles. See the
 # note at `transpose` in `routines/linalg.mojo`.
-
-
-def zeros_like[
-    dtype: DType, //
-](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
-    """Creates a matrix shaped and typed like `a`, filled with zeros.
-
-    Parameters:
-        dtype: The data type of the matrix elements.
-
-    Args:
-        a: The matrix whose shape is copied.
-
-    Returns:
-        A new C-contiguous matrix shaped like `a`, filled with zeros.
-    """
-    return zeros[Scalar[dtype]](a.nrows(), a.ncols())
-
-
-def ones_like[
-    dtype: DType, //
-](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
-    """Creates a matrix shaped and typed like `a`, filled with ones.
-
-    Parameters:
-        dtype: The data type of the matrix elements.
-
-    Args:
-        a: The matrix whose shape is copied.
-
-    Returns:
-        A new C-contiguous matrix shaped like `a`, filled with ones.
-    """
-    return ones[Scalar[dtype]](a.nrows(), a.ncols())
-
-
-def full_like[
-    dtype: DType, //
-](a: Matrix[Scalar[dtype]], fill_value: Scalar[dtype]) -> Matrix[Scalar[dtype]]:
-    """Creates a matrix shaped and typed like `a`, filled with `fill_value`.
-
-    Parameters:
-        dtype: The data type of the matrix elements.
-
-    Args:
-        a: The matrix whose shape is copied.
-        fill_value: The value to fill the result with.
-
-    Returns:
-        A new C-contiguous matrix shaped like `a`, filled with `fill_value`.
-    """
-    return full[Scalar[dtype]](a.nrows(), a.ncols(), fill_value)
-
-
-def empty_like[
-    dtype: DType, //
-](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
-    """Creates a matrix shaped and typed like `a`, with unspecified contents.
-
-    Parameters:
-        dtype: The data type of the matrix elements.
-
-    Args:
-        a: The matrix whose shape is copied.
-
-    Returns:
-        A new C-contiguous matrix shaped like `a`, with unspecified contents.
-    """
-    return empty[Scalar[dtype]](a.nrows(), a.ncols())
 
 
 # ===---------------------------------------------------------------------- ===#
