@@ -34,12 +34,14 @@ from std.python import Python, PythonObject
 
 def _make_spd(np: PythonObject, n: Int) raises -> PythonObject:
     """Create a random n×n symmetric positive-definite numpy matrix."""
+    np.random.seed(7)
     var A = np.random.rand(n, n)
     return np.matmul(A, A.T) + np.eye(n) * Float64(n)
 
 
 def _test_transpose(np: PythonObject, r: Int, c: Int) raises:
     """Helper: test transpose for one shape."""
+    np.random.seed(7)
     var a_np = np.random.rand(r, c)
     var a = from_numpy(a_np)
     var expected = from_numpy(a_np.T)
@@ -53,6 +55,7 @@ def _test_transpose(np: PythonObject, r: Int, c: Int) raises:
 
 def _test_trace(np: PythonObject, n: Int) raises:
     """Helper: test trace for one size."""
+    np.random.seed(7)
     var a_np = np.random.rand(n, n)
     var a = from_numpy(a_np)
     var expected = Float64(py=np.trace(a_np))
@@ -110,6 +113,7 @@ def _test_cholesky(np: PythonObject, n: Int) raises:
 
 def _test_qr_square(np: PythonObject, n: Int) raises:
     """Helper: test QR A == Q @ R for one square size."""
+    np.random.seed(7)
     var a_np = np.random.rand(n, n)
     var a = from_numpy(a_np)
     var result = qr(a)
@@ -126,6 +130,7 @@ def _test_qr_square(np: PythonObject, n: Int) raises:
 
 def _test_qr_tall(np: PythonObject, m: Int, n: Int) raises:
     """Helper: test QR A == Q @ R for one tall shape."""
+    np.random.seed(7)
     var a_np = np.random.rand(m, n)
     var a = from_numpy(a_np)
     var result = qr(a)
@@ -142,6 +147,7 @@ def _test_qr_tall(np: PythonObject, m: Int, n: Int) raises:
 
 def _test_qr_orthogonality(np: PythonObject, n: Int) raises:
     """Helper: test Q^T @ Q == I for one square size."""
+    np.random.seed(7)
     var a_np = np.random.rand(n, n)
     var a = from_numpy(a_np)
     var result = qr(a)
@@ -196,6 +202,7 @@ def test_trace_random() raises:
 def test_lu_random_small() raises:
     """LU: PA == LU for random 4x4 matrices."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     for _ in range(5):
         var a_np = np.random.rand(4, 4) + np.eye(4) * 0.1
         var a = from_numpy(a_np)
@@ -211,6 +218,7 @@ def test_lu_random_small() raises:
 def test_lu_random_medium() raises:
     """LU: PA == LU for random 10x10 matrix."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(10, 10) + np.eye(10) * 0.1
     var a = from_numpy(a_np)
     var result = lu(a)

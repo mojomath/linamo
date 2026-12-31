@@ -30,6 +30,7 @@ def _test_elementwise_op(
     op_name: String,
 ) raises:
     """Helper: test a+b, a-b, a*b, a/b against numpy for shape (r, c)."""
+    np.random.seed(7)
     var a_np = np.random.rand(r, c)
     var b_np = np.random.rand(r, c) + 0.1  # avoid near-zero for div
     var a = from_numpy(a_np)
@@ -67,6 +68,7 @@ def _test_elementwise_op(
 
 def _test_matmul(np: PythonObject, m: Int, k: Int, n: Int) raises:
     """Helper: test matmul (m,k) @ (k,n) against numpy."""
+    np.random.seed(7)
     var a_np = np.random.rand(m, k)
     var b_np = np.random.rand(k, n)
     var a = from_numpy(a_np)
@@ -220,6 +222,7 @@ def _test_matmul_layouts[
     dtype: DType
 ](np: PythonObject, m: Int, k: Int, n: Int, atol: Float64 = 1e-9) raises:
     """Helper: every layout pair of (m,k) @ (k,n) against numpy."""
+    np.random.seed(7)
     var a_np = np.random.rand(m, k)
     var b_np = np.random.rand(k, n)
     var want = from_numpy[Scalar[dtype]](np.matmul(a_np, b_np))
@@ -340,6 +343,7 @@ def test_matmul_float32_every_layout_pair() raises:
 def test_matmul_broadcast_operand() raises:
     """Tests matmul with a zero-stride operand, which BLAS cannot read."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(20, 30)
     var row_np = np.random.rand(1, 40)
     var b_np = np.broadcast_to(row_np, Python.tuple(30, 40))
@@ -363,6 +367,7 @@ def test_matmul_stepped_and_reversed_views() raises:
     has a negative stride, which BLAS cannot read.
     """
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(40, 30)
     var b_np = np.random.rand(60, 50)
     var a = from_numpy(a_np)
@@ -388,6 +393,7 @@ def test_matmul_stepped_and_reversed_views() raises:
 def test_matmul_operands_sharing_a_buffer() raises:
     """Tests matmul of two views into the same matrix."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var m_np = np.random.rand(24, 24)
     var m = from_numpy(m_np)
     var want = from_numpy(np.matmul(m_np, m_np))
@@ -418,6 +424,7 @@ def test_matmul_accelerate_is_taken() raises:
     """
     comptime if _uses_accelerate[DType.float64]():
         var np = Python.import_module("numpy")
+        np.random.seed(7)
         var a_np = np.random.rand(16, 16)
         var b_np = np.random.rand(16, 16)
         var a = from_numpy(a_np)
@@ -451,6 +458,7 @@ def test_matmul_accelerate_is_taken() raises:
 def test_scalar_add_random() raises:
     """Tests add(A, s) == A + s via numpy."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(5, 7)
     var s = Float64(py=np.random.rand())
     var a = from_numpy(a_np)
@@ -466,6 +474,7 @@ def test_scalar_add_random() raises:
 def test_scalar_sub_random() raises:
     """Tests sub(A, s) == A - s via numpy."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(6, 4)
     var s = Float64(py=np.random.rand())
     var a = from_numpy(a_np)
@@ -481,6 +490,7 @@ def test_scalar_sub_random() raises:
 def test_scalar_mul_random() raises:
     """Tests mul(A, s) == A * s via numpy."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(8, 3)
     var s = Float64(py=np.random.rand()) * 10.0
     var a = from_numpy(a_np)
@@ -496,6 +506,7 @@ def test_scalar_mul_random() raises:
 def test_scalar_div_random() raises:
     """Tests div(A, s) == A / s via numpy."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(4, 9)
     var s = Float64(py=np.random.rand()) + 0.5  # avoid near-zero
     var a = from_numpy(a_np)

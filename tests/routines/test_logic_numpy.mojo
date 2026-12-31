@@ -48,6 +48,7 @@ def _assert_same_mask(
 def test_isclose_matches_numpy_on_random_data() raises:
     """Test the mask against numpy on data straddling the tolerance."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(5, 7)
     # A perturbation of the same order as the default rtol, so that roughly
     # half the entries land on each side of the boundary.
@@ -122,6 +123,7 @@ def test_allclose_matches_numpy() raises:
     """Test the reduction against numpy, on data that agrees and data that does
     not."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(4, 6)
     var same_np = a_np * (1.0 + 1e-9)
     var a = from_numpy(a_np)
@@ -163,6 +165,7 @@ def test_logical_connectives_match_numpy() raises:
 def test_logical_connectives_match_numpy_on_masks() raises:
     """Test the connectives on boolean operands, the common case."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var m_np = np.random.rand(3, 5)
     var m = from_numpy(m_np)
     var lo_np = np.greater(m_np, 0.25)

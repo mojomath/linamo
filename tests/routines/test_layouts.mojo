@@ -19,7 +19,7 @@ def embed[d: DType](k: Int, nr: Int, nc: Int) raises -> la.Matrix[Scalar[d]]:
     var c0 = 0
     var rs = 1
     var cs = 1
-    if k == 2:
+    if k == 2 or k == 6:
         br = nr + 3
         bc = nc + 4
         r0 = 2
@@ -43,7 +43,7 @@ def embed[d: DType](k: Int, nr: Int, nc: Int) raises -> la.Matrix[Scalar[d]]:
         flat_list=List[Scalar[d]](length=br * bc, fill=77),
         nrows=br,
         ncols=bc,
-        order="F" if k == 1 else "C",
+        order="F" if k == 1 or k == 6 else "C",
     )
     for i in range(nr):
         for j in range(nc):
@@ -58,7 +58,7 @@ def see[
 ](
     p: la.MatrixView[Scalar[d], o], k: Int, nr: Int, nc: Int
 ) raises -> la.MatrixView[Scalar[d], o]:
-    if k == 2:
+    if k == 2 or k == 6:
         return p[Slice(2, 2 + nr), Slice(3, 3 + nc)]
     elif k == 3:
         return p[Slice(1, 2 * nr + 1, 2), Slice(1, 2 * nc + 1, 2)]
@@ -93,11 +93,11 @@ def same[
 
 
 def check[d: DType](nr: Int, nc: Int) raises:
-    for k in range(6):
+    for k in range(7):
         var pa = embed[d](k, nr, nc)
         var v = see(pa.view().as_imm(), k, nr, nc)
         var a = v.to_matrix()
-        for k2 in range(6):
+        for k2 in range(7):
             var w0 = (
                 String(d)
                 + " "

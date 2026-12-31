@@ -22,6 +22,7 @@ from std.python import Python, PythonObject
 
 def _test_round_trip(np: PythonObject, r: Int, c: Int) raises:
     """Helper: round-trip numpy -> Matrix -> numpy for one shape."""
+    np.random.seed(7)
     var a_np = np.random.rand(r, c)
     var mat = from_numpy(a_np)
     var back = to_numpy(mat)
@@ -96,6 +97,7 @@ def test_round_trip_integer_data() raises:
 def test_round_trip_f_contiguous() raises:
     """Round-trip from F-contiguous numpy array."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.asfortranarray(np.random.rand(4, 6))
     var mat = from_numpy(a_np)
     var back = to_numpy(mat)
@@ -163,6 +165,7 @@ def test_diag_construct_vs_numpy() raises:
 def test_diag_extract_vs_numpy() raises:
     """Diag(A) matches np.diag(A) for extracting diagonal."""
     var np = Python.import_module("numpy")
+    np.random.seed(7)
     var a_np = np.random.rand(5, 5)
     var a = from_numpy(a_np)
     var d = diag(a)

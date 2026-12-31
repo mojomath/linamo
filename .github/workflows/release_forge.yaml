@@ -42,7 +42,7 @@ jobs:
   publish:
     name: Build, test and publish
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
       id-token: write # For trusted publishing
@@ -106,6 +106,13 @@ jobs:
           [[  0.6  -0.7 ]
            [ -0.2   0.4 ]]
           EOF
+
+      - name: Run the test suite
+        if: env.TAG != ''
+        run: |
+          pixi install
+          LINAMO_DECIMO=conda pixi run decimo
+          bash ./tests/test_all.sh
 
       - name: Publish
         if: env.TAG != ''

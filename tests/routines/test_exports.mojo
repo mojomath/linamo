@@ -16,6 +16,43 @@ module's own test file.
 import std.testing as testing
 import linamo as la
 
+# These names no other test takes from the package. A missing one is an error.
+from linamo import (
+    BigDecimal,
+    BigInt,
+    ComplexFloat32,
+    ComplexFloat64,
+    Conjugable,
+    Decimal128,
+    Numeric,
+    Parsable,
+    RoundingMode,
+    ROUND_CEILING,
+    ROUND_DOWN,
+    ROUND_FLOOR,
+    ROUND_HALF_DOWN,
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    ROUND_UP,
+    StaticMatrix,
+    add,
+    apply_along_axis,
+    astype,
+    empty,
+    equal,
+    floordiv,
+    fold,
+    greater_equal,
+    less,
+    less_equal,
+    matmul,
+    mod,
+    neg,
+    not_equal,
+    resize,
+    sort_inplace,
+)
+
 
 # ===----------------------------------------------------------------------===#
 # Closeness
@@ -91,9 +128,7 @@ def test_all_and_any_are_exported() raises:
 # ===----------------------------------------------------------------------===#
 # The element-wise three
 # ===----------------------------------------------------------------------===#
-# `*` is the matrix product, which leaves these without an operator. Their
-# siblings `add` and `sub` are not exported on purpose --- `+` and `-` spell
-# them --- so this pins the rule from the side that is easy to get wrong.
+# `*` is the matrix product, which leaves these without an operator.
 
 
 def test_elementwise_routines_are_exported() raises:

@@ -26,8 +26,10 @@ from std.python import Python, PythonObject
 
 
 def _make_invertible(np: PythonObject, n: Int) raises -> PythonObject:
-    """Create a random n×n invertible matrix (diagonal boost)."""
-    return np.random.rand(n, n) + np.eye(n) * Float64(n)
+    """Create a random n×n matrix. The largest entry of a column is rarely on
+    the diagonal, so elimination has to swap rows."""
+    np.random.seed(n)
+    return np.random.rand(n, n)
 
 
 # ===----------------------------------------------------------------------===#

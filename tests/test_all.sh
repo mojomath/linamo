@@ -18,7 +18,8 @@ export JOBS=${JOBS:-3}
 
 run_one() {
     local output
-    if output=$(pixi run mojo run -I src -I temp -D ASSERT=all "$1" 2>&1); then
+    if output=$(pixi run mojo run -I src -I temp -D ASSERT=all "$1" 2>&1) &&
+        grep -qE 'Summary .* [1-9][0-9]* tests run' <<< "$output"; then
         echo "ok    $1"
     else
         echo "FAIL  $1"
@@ -32,6 +33,8 @@ files=$(find tests -name "test_*.mojo" -type f | sort)
 [[ -n $files ]] || { echo "No test files found" >&2; exit 1; }
 
 failed=0
+# `mojo run` checks a function only when a test calls it. This checks them all.
+pixi run mojo precompile -I temp -o "$(mktemp -d)/linamo.mojoc" src/linamo || failed=1
 xargs -P "$JOBS" -n 1 bash -c 'run_one "$1"' _ <<< "$files" || failed=1
 bash ./tests/test_rejected.sh || failed=1
 
