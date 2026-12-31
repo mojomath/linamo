@@ -42,7 +42,6 @@ Last reviewed: **2026-12-31**
 | `Matrix` type (dynamic, row/col-major)                 | `types/matrix.mojo`        | ✓      |
 | `StaticMatrix` type (compile-time sized)               | `types/static_matrix.mojo` | ✓      |
 | `MatrixView` (non-owning view, slicing, view-on-view)  | `types/matrix_view.mojo`   | ✓      |
-| `MatrixLike` trait                                     | `traits/matrix_like.mojo`  | ✓      |
 | `matrix()` / `smatrix()` creation routines             | `routines/creation.mojo`   | ✓      |
 | Element-wise `add`, `sub`, `mul`, `div` (StaticMatrix) | `routines/math.mojo`       | ✓      |
 | `matmul` (naive + SIMD/parallel for dynamic)           | `routines/math.mojo`       | ✓      |
@@ -68,7 +67,6 @@ Last reviewed: **2026-12-31**
 | Element-wise ops for dynamic            | `routines/math.mojo`     | Residual computation                | ✓      |
 | `Matrix` (`add`, `sub`, `mul`, `div`)   |                          |                                     |        |
 | Scalar–matrix operations                | `routines/math.mojo`     | Scaling, centering                  | ✓      |
-| (`scalar_add/sub/mul/div`)              |                          |                                     |        |
 | Operator overloads (`+`, `-`, `*`, `/`) | `types/matrix.mojo`      | Ergonomic arithmetic syntax         | ✓      |
 | for dynamic `Matrix`                    |                          |                                     |        |
 
@@ -178,9 +176,16 @@ changes and the reason is written down.
 | `__len__` (row count)                        | `types/matrix.mojo`      | ✓      |
 | Row / column iterators                       | `types/matrix_iter.mojo` | ✓      |
 | `load[width]` / `store[width]` (SIMD access) | `types/matrix.mojo`      | ✓      |
-| Region assignment (`fill`, `assign`)         | `routines/mutation.mojo` | ✓      |
-| Mutable views (`view_mut`, `rows_mut`)       | `routines/mutation.mojo` | ✓      |
+| Region assignment (`set`)                    | `types/matrix.mojo`      | ✓      |
+| Mutable views (`view_mut`, `rows_mut`)       | `types/matrix_view.mojo` | ✓      |
 | `to_matrix()` (materialise a view)           | `types/matrix_view.mojo` | ✓      |
+
+> **Changed on 2026-12-31.** Mojo 1.3 accepts `where Self.origin.mut` on a
+> method, so a writable view has `set`, `store`, the in-place operators,
+> `view_mut`, `rows_mut` and `cols_mut` as methods. `routines/mutation.mojo` is
+> gone, and so are `traits/matrix_like.mojo` and its test. What the entries
+> below say about these two files and about `fill` and `assign` is history. The rule is
+> now: only a name with `_mut` in it gives write access.
 
 Three deviations from the sketch, all forced by the language.
 
@@ -225,7 +230,7 @@ the body would have to type-check against the read-only instantiation too.
 Mutating a view goes through `routines/mutation.mojo`.
 
 **Comparisons return a mask, not a verdict.** `a == b` is an element-wise
-`Matrix[DType.bool]`, as in NumPy, so `Matrix` deliberately does not conform to
+`Matrix[Scalar[DType.bool]]`, as in NumPy, so `Matrix` deliberately does not conform to
 `EqualityComparable`; whether two matrices are wholly identical stays a separate
 question that `assert_matrices_equal` answers. `__pow__` was element-wise for
 the same reason; the 2026-08-21 entry below revisits that and gives `*` and `**`
@@ -496,7 +501,6 @@ not take them up, and v0.4.0 did not either.
 | Collapse the operator overloads onto implicit conversion | `types/matrix.mojo`, `_view` | ✓      |
 | Make the layout fields private; rename the accessors     | `types/`                     | ✓      |
 | Assert the layout invariant in the `Matrix` constructors | `types/matrix.mojo`          | ✓      |
-| Stop using `MatrixLike` (keep the file)                  | `traits/matrix_like.mojo`    | ✓      |
 
 **5.9 is complete.** Its breaking items were the reason it had to precede
 v0.1.0 — see [Release Plan](#release-plan--v010). The overload collapse went
@@ -826,7 +830,7 @@ dtypes and `BInt` are refused at compile time.
 | Optimized matmul for all layout combos | `routines/math.mojo`   | See [MANUAL.md](MANUAL.md) |
 | (C@C, F@F, C@F, F@C, V@*)              |                        |                            |
 | Tiled / blocked matmul                 | `routines/math.mojo`   | Cache-friendly             |
-| SIMD-optimized decompositions          | `routines/linalg.mojo` | Performance                |
+| SIMD-optimized decompositions ✓        | `routines/linalg.mojo` | Performance                |
 | Parallel row/col operations            | `routines/math.mojo`   | Multi-core utilization     |
 | Comprehensive benchmarks               | `benches/`             | Compare vs. NumPy/LAPACK   |
 
@@ -1362,3 +1366,11 @@ call site keeps it.
 |            | checks run in every build. New tests vary layout, dtype and   |
 |            | scale, and programs that must stop are checked with those     |
 |            | that must not compile. 917 tests, zero warnings.              |
+| 2026-12-31 | One set of rules for matrices and views: writing methods on   |
+|            | views, `ReadView` and `WriteView` for the arguments of user   |
+|            | functions, no `scalar_*` names, no `mutation` module, and     |
+|            | every public routine under `la.`. `raises Never` replaces the |
+|            | overloads for `Matrix`. The eliminations share one body for   |
+|            | scalar, exact and complex elements, and the reductions and    |
+|            | decompositions run on shared SIMD kernels. 951 tests, zero   |
+|            | warnings.                                                     |

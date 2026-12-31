@@ -20,11 +20,11 @@ Linamo focuses on efficient **matrix operations** and provides the foundations f
 | `MatrixView`   | A non-owning view of `Matrix`      |
 | `StaticMatrix` | A matrix with a compile-time shape |
 
-Each is parameterised on an element **type** rather than a `DType`, so the same operators and routines run over fixed-width numbers and over exact ones:
+A matrix takes any element **type** rather than a `DType`, so the same operators and routines work on fixed-width numbers, on exact ones and on complex ones:
 
 | Element type            | Information                                            |
 | ----------------------- | ------------------------------------------------------ |
-| `Float64`, `Int32`, ... | Any Mojo scalar, through SIMD kernels                  |
+| `Float64`, `Int32`, ... | Any Mojo scalar, with SIMD kernels                     |
 | `BInt`                  | Arbitrary-precision integer, with no width to overflow |
 | `Decimal`, `Dec128`     | Base-ten decimals, so `0.1 + 0.2` is `0.3`             |
 | `CFloat64`, `CFloat32`  | Complex numbers, with a full set of decompositions     |
@@ -47,7 +47,7 @@ Below are some differences between **Linamo** (this package) and **NuMojo** (a g
 | **Element types**        | Any Mojo scalar, plus `BInt` / `Decimal` / complex           | `DType` scalars (`NDArray[dtype: DType]`)          |
 | **Target domain**        | BLAS / LAPACK style workflows                                | NumPy-style scientific computing                   |
 | **Storage model**        | Matrix-specific storage (row/col strides)                    | Generic strided N-D storage                        |
-| **Static shapes**        | First-class support (compile-time sizes)                     | Not a primary focus                                |
+| **Static shapes**        | `StaticMatrix`, for small fixed-size matrices                | Not a primary focus                                |
 | **View semantics**       | Safe read-only + mutable views                               | General slicing & broadcasting                     |
 | **Indexing model**       | Strict matrix indexing (row, col)                            | N-dimensional indexing                             |
 | **Negative indexing**    | Not supported (explicit & safe)                              | Typically supported                                |
@@ -141,7 +141,11 @@ def main() raises:
     )
     print(A)
 
-    # Convenience constructors
+    A[0, 0] = 2.0                    # write one element
+    print(A[0, :])                   # a view of the first row, nothing copied
+    A.set(Slice(0, 1), Slice(0, 3), 1.0)  # fill a region
+
+    # Other constructors
     var I = la.eye[Float64](3)       # 3×3 identity
     var Z = la.zeros[Float64](2, 4)  # 2×4 zeros
     var O = la.ones[Float64](3, 3)   # 3×3 ones
@@ -158,10 +162,11 @@ def main() raises:
     # Element-wise arithmetic: `+` and `-` as operators, the rest as methods
     var B = A + O    # addition
     var H = A.mul(A) # Hadamard product
-    var Q = A.div(O) # element-wise quotient
+    var G = A.div(O) # element-wise quotient
 
     # Scalar operations
     var scaled = A * 2.0
+    A += 1.0         # in place
 ```
 
 ### Arbitrary-precision elements
@@ -208,7 +213,7 @@ comes back is not an inverse of anything:
 
     # The same elimination over `Decimal` reaches zero exactly and stops.
     var d = la.from_string[la.Decimal]("[[0.1, 0.2], [0.3, 0.6]]")
-    print(la.inv(d))             # ValueError: Coefficient matrix A is singular.
+    print(la.inv(d))             # ValueError: The matrix is singular.
 ```
 
 `Decimal` is the element type to reach for there. The routines that run
@@ -261,7 +266,7 @@ every element type and is the plain transpose for all but the complex one.
 
 What is deliberately missing is ordering: `sort`, `min`, `max` and `<` are not
 available, because there is no order on the complex plane. Pivoting inside
-`lu`, `det`, `solve` and `inv` still works, because it ranks by `|z|`, which is
+`lu`, `det`, `solve` and `inv` still works, because it ranks by `|re| + |im|`, which is
 real. The [manual](https://linamo.mojo-lang.com/complex) has the details.
 
 ### Linear algebra
@@ -272,10 +277,7 @@ real. The [manual](https://linamo.mojo-lang.com/complex) has the details.
     var t  = la.trace(A)
 
     # LU decomposition (PA = LU)
-    var lup = la.lu(A)
-    var L   = lup[0].copy()
-    var U   = lup[1].copy()
-    var piv = lup[2].copy()
+    var L, U, piv = la.lu(A)
 
     # Cholesky (A = LL^T, requires SPD matrix)
     var spd = la.matrix[Float64](
@@ -286,10 +288,33 @@ real. The [manual](https://linamo.mojo-lang.com/complex) has the details.
     var Lc = la.cholesky(spd)
 
     # QR decomposition (A = QR)
-    var qr_result = la.qr(A)
-    var Q = qr_result[0].copy()
-    var R = qr_result[1].copy()
+    var Q, R = la.qr(A)
 ```
+
+### Views and your own functions
+
+`A[0:2, :]` is a read-only view. To write to a part of a matrix, ask for a writable view by name:
+
+```mojo
+    var block = A.view_mut(Slice(0, 2), Slice(0, 2))
+    block *= 10.0                # changes A
+```
+
+A function that takes `la.ReadView[Float64, _]` accepts a matrix and any view of one:
+
+```mojo
+import linamo as la
+
+def normalize(a: la.ReadView[Float64, _]) raises -> la.Matrix[Float64]:
+    return a / la.norm(a)
+
+def main() raises:
+    var A = la.matrix[Float64]([[3.0, 0.0], [4.0, 5.0]])
+    print(normalize(A))
+    print(normalize(A[:, 0]))    # the first column: 0.6 0.8
+```
+
+The [seven rules](https://linamo.mojo-lang.com/rules) in the manual sum up when something is copied, when it is only looked at, and who may write to it.
 
 ## Project structure
 
@@ -308,11 +333,10 @@ linamo
 │   │   └── complex.mojo         # Complex element type (CFloat64, CFloat32)
 │   ├── routines/
 │   │   ├── creation.mojo        # matrix, zeros, ones, full, eye, diag, arange, linspace, *_like, from_string
-│   │   ├── math.mojo            # add, sub, mul, div, matmul, scalar ops, min, max, prod
+│   │   ├── math.mojo            # add, sub, mul, div, matmul, min, max, prod
 │   │   ├── logic.mojo           # comparisons, isclose, logical_*, all, any
 │   │   ├── functional.mojo      # fold, apply_along_axis
 │   │   ├── manipulation.mojo    # reshape, resize, flatten, contiguous, broadcast_to, astype
-│   │   ├── mutation.mojo        # the only source of mutable views: view_mut, fill, assign, store
 │   │   ├── searching.mojo       # argmin, argmax
 │   │   ├── sorting.mojo         # sort, argsort, sort_inplace
 │   │   ├── statistics.mojo      # sum, cumsum, mean, variance, stddev, cov, corrcoef
@@ -320,19 +344,23 @@ linamo
 │   │   ├── numpy_interop.mojo   # from_numpy, to_numpy
 │   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, solve_lu, inv, lstsq, svd, norm, issymmetric, cond, matrix_rank, pinv
 │   ├── traits/
-│   │   └── conjugable.mojo      # Conjugable trait, behind conj_transpose
+│   │   └── conjugable.mojo      # element types with a conjugate or a magnitude
 │   └── utils/
 │       ├── element.mojo         # compile-time facts about an element type
 │       ├── formatting.mojo      # the shared grid every matrix type prints through
 │       ├── test_utils.mojo      # assert_matrices_equal / _close
 │       ├── indexing.mojo
+│       ├── kernels.mojo         # the inner loops of the decompositions
 │       └── str.mojo
 ├── docs/                        # MANUAL.md (the full tour), CHANGELOG.md, ROADMAP.md
 ├── examples/                    # runnable, one per public type
 ├── tools/
 │   └── ensure_decimo.sh         # resolves and precompiles the decimo dependency
 └── tests/
-    ├── test_all.sh
+    ├── test_all.sh              # runs everything below
+    ├── test_rejected.sh         # checks the two `*_fail` directories
+    ├── compile_fail/             # programs that must not compile
+    ├── runtime_fail/             # programs that must stop
     ├── matrix/                   # Matrix creation, indexing, lifecycle, str
     ├── matrix_view/              # View slicing, view-on-view
     ├── static_matrix/            # StaticMatrix tests

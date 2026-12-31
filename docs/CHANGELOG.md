@@ -10,6 +10,13 @@ This is a list of changes for the Linamo package.
 1. **`cond`**: the condition number in the 2-norm, the largest singular value over the smallest, over floating-point and complex matrices. A matrix with a zero singular value gives infinity.
 1. **`matrix_rank`**: the number of singular values above `tol`, which defaults to NumPy's `S[0] * max(m, n) * eps`, over floating-point and complex matrices. `tol` is keyword-only.
 1. **`pinv`**: the Moore-Penrose pseudo-inverse, for a matrix of any shape and rank, over floating-point and complex elements. `rcond` is keyword-only and defaults to `max(m, n) * eps`, the relative threshold of `matrix_rank`, where NumPy's default is `1e-15`.
+1. A writable view has the methods of a matrix that write: `set`, `store`, the in-place operators, `view_mut`, `rows_mut` and `cols_mut`, as in `A.view_mut(Slice(0, 2), Slice(0, 2)).set(1.0)`. They do not compile on a read-only view. `sort_inplace` takes a writable view as well as a matrix.
+1. `A[i, :]` and `A[:, j]` give a row or a column as a view, and `A.view_mut(i, cols)` and `A.view_mut(rows, j)` give a writable one.
+1. **`ReadView`** and **`WriteView`** name the arguments of your own functions: `a: la.ReadView[Float64, _]` accepts a matrix and any view, `var target: la.WriteView[Float64, _]` a writable view.
+1. `==` and `!=`, and `+=`, `-=`, `*=` and `/=`, work on `BInt`, `Decimal`, `Dec128` and complex matrices.
+1. Every public routine is reached as `la.<name>`, now also `add`, `sub`, `floordiv`, `mod`, `neg`, `matmul` and the six comparisons.
+1. The second operand of an element-wise routine can be a number, as in `la.isclose(A, 0.0)`.
+1. `to_numpy`, `assert_matrices_equal` and `assert_matrices_close` accept views.
 
 ### 🛠 Changed
 
@@ -17,7 +24,14 @@ This is a list of changes for the Linamo package.
 1. `det` of a `BInt` matrix is exact.
 1. `sum`, `mean`, `variance`, `stddev`, `cov` and `norm` of a `Float32` or `Float16` matrix add up in `Float64` and round once at the end.
 1. `svd` is several times more accurate on large floating-point matrices.
-1. The in-place operators with a scalar accept an element of the same matrix, as in `a /= a[0, 0]`. Before, that did not compile.
+1. Faster than v0.4.0, on matrices from about 200 x 200: `inv`, and `solve` with many right-hand sides, more than 4 times, `solve` with one 2 times, `solve_lu` with one 4 to 6 times, `cholesky` 4 to 5 times, `lu` and `det` 2 times, `lstsq` 14 times, `qr` 3.6 times, `svd` 2.8 times, `sum`, `prod`, `min`, `max` and `norm` 6 to 7 times, `mean` 10 times, `reshape` 3 to 4 times, and `argsort` along an axis 2 to 3 times. Indexing a matrix in a loop is about 8 times faster.
+1. On matrices of 10 x 10 and smaller, `lu`, `qr`, `argsort` and `cov` can be up to 1.8 times slower than in v0.4.0, and the sums of a `Float32` matrix along an axis 2.4 times. These are differences of less than half a microsecond.
+1. `lstsq` no longer builds the full `m x m` Q, so it can solve tall systems that did not fit in memory before.
+1. The error for operands of different shapes names both shapes.
+1. The in-place operators with a number accept an element of the same matrix, as in `a /= a[0, 0]`. Before, that did not compile.
+1. `lu` of a complex matrix chooses the pivot by `|re| + |im|`, as LAPACK does, and not by the magnitude. L, U and P can thus differ from those of v0.4.0. Both are valid.
+1. The function that you pass to `apply_along_axis` can take its argument as `la.ReadView[Float64, _]`.
+1. The error for an index outside a matrix names the index and the size.
 
 ### 🛠 Fixed
 
@@ -29,16 +43,29 @@ This is a list of changes for the Linamo package.
 1. `from_numpy` and `to_numpy` gave wrong values for `Bool`, the unsigned integers, `Int` and a few other types, and could write past the end of the array for 128-bit integers. A type that NumPy does not have now raises.
 1. An index outside a view, such as `w[0, 3]` on a 2 x 2 view, read or wrote an element of the parent matrix. It now stops the program.
 1. The constructors of `Matrix` and `MatrixView` check in every build that the shape fits the buffer, so a wrong, negative or overflowing shape stops the program. Before, only a build with `-D ASSERT=all` checked, and other programs could read or write outside the buffer. `broadcast_to` raises on a negative shape.
-1. `qr` and `lstsq` were wrong or gave NaN for very small or very large elements, for example below about 1e-23 in `Float32`. The entries of R below the diagonal are now exactly zero.
+1. `qr` and `lstsq` were wrong or gave NaN for very small or very large elements, for example below about 1e-23 in `Float32`, or above a few thousand in `Float16`. The entries of R below the diagonal are now exactly zero.
 1. The division and magnitude of complex numbers no longer overflow or underflow for very large or very small values.
 1. `det` of a floating-point or complex matrix no longer overflows if only a partial product is out of range, and `lu` no longer loses a NaN below a zero pivot.
+1. `corrcoef` gave NaN if a variance did not fit in the element type, for example for `Float32` data around 1e20 or ordinary `Float16` data. `svd` of a `Float16` matrix, and `matrix_rank`, `pinv`, `cond` and the norms that use it, could fail to converge or be wrong for small columns.
+1. `from_string` left out a missing element, as in `"[[1, , 3]]"`, and merged an element beside a row, or a second matrix, into the result. These now raise.
+1. An index outside a `StaticMatrix` gave a wrong element. It now stops the program.
+1. A slice with a step of zero gave an empty view. It now raises.
 1. `assert_matrices_close` accepted a finite value against an infinity, and integers whose difference wraps around.
 
 ### 💔 Breaking
 
 1. `lu`, `det`, `solve`, `solve_lu`, `inv`, `cholesky`, `qr` and `lstsq` no longer compile for an integer matrix. Convert it first, as in `la.det(a.astype[Float64]())`. `det` still takes `BInt`, while `lu`, `solve`, `solve_lu` and `inv` do not. A negative `matrix_power` of an integer matrix raises.
 1. Because the use of a freed view is now an error, a view can no longer be used after its matrix was passed as a `mut` argument, which includes `a += b` with a matrix or view `b`, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += b`, `print(v)`. Slice again after the change. `a[i, j] = x`, `a += 1.0` and writes through `a.view_mut(...)` leave earlier views valid.
-1. For the same reason, assigning to a matrix the result of a non-raising function of its own view no longer compiles, as in `a = a[:, :] * 2.0`. Write `var t = a[:, :] * 2.0` and then `a = t^`. `a[0, 0] = a.unsafe_get(1, 1)` needs a temporary too; `a[0, 0] = a[1, 1]` does not. `a = a * 2.0`, `a = la.transpose(a)` and the other routines exported as `la.<name>` still take the matrix itself. The `scalar_*` routines that are only in `routines.math` and `routines.logic` do not: write `a = a * 2.0` for `a = scalar_mul(a, 2.0)`.
+1. `fill`, `assign`, `store`, `view_mut`, `rows_mut` and `cols_mut` of `linamo.routines.mutation` are removed, and so is the module. Write `v.set(x)` for `fill(v, x)` and `assign(v, x)`, `v.set(rows, cols, x)` for `fill(v, rows, cols, x)`, `v.store[4](i, j, x)` for `store[4](v, i, j, x)`, and `A.rows_mut()` for `rows_mut(A)`.
+1. The `scalar_*` routines are removed. Leave out the prefix, as in `la.isclose(A, 0.0)` for `la.scalar_isclose(A, 0.0)`.
+1. `rows()`, `cols()` and iteration over a writable view give read-only views. Use `rows_mut()` and `cols_mut()` to write.
+1. These arguments are keyword-only: `rtol`, `atol` and `equal_nan` of `isclose` and `allclose`, `rtol` and `atol` of `assert_matrices_close`, `rowvar` of `cov` and `corrcoef`, and `endpoint` of `linspace`.
+1. The first two arguments of most routines are named `a` and `b`. Some were named `m`, `view` or `other`, which matters only if they were passed by name. `view_mut` takes `rows` and `cols`.
+1. The trait `MatrixLike`, which nothing used, is removed.
+1. `view_mut`, `rows_mut` and `cols_mut` of a read-only matrix no longer compile. Before, they gave a read-only view.
+1. A function with an origin parameter, passed to `apply_along_axis`, is written without that argument: `apply_along_axis[1, f]` for `apply_along_axis[1, f[type_of(v).origin]]`.
+1. `linspace` no longer compiles for an integer element type, which truncated the values. `la.linspace(0, 1, 5)` is one, so write `la.linspace(0.0, 1.0, 5)`.
+1. `from_string` no longer takes `;` as a separator.
 1. An in-place operator with a scalar no longer compiles on a matrix in a `Dict`, as in `d["x"] += 1.0`. Write `ref m = d["x"]` and then `m += 1.0`.
 
 ## 20261224 (v0.4.0)
