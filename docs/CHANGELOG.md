@@ -14,6 +14,7 @@ This is a list of changes for the Linamo package.
 ### 🛠 Changed
 
 1. Linamo is published to [Mojo Forge](https://forge.mojolang.org), starting with v0.4.0. Earlier releases stay on the modular-community channel. Put `https://forge.mojolang.org` at the end of the `channels` list and run `pixi add linamo`. The package holds the source.
+1. The in-place operators with a scalar accept an element of the same matrix, as in `a /= a[0, 0]`. Before, that did not compile.
 
 ### 🛠 Fixed
 
@@ -22,8 +23,9 @@ This is a list of changes for the Linamo package.
 
 ### 💔 Breaking
 
-1. Because of that check, a view can no longer be used after its matrix was passed as a `mut` argument, which includes the in-place operators, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += 1.0`, `print(v)`. Slice again after the change, or write through `a[i, j] = x` or `a.view_mut(...)`, which leave earlier views valid.
+1. Because of that check, a view can no longer be used after its matrix was passed as a `mut` argument, which includes `a += b` with a matrix or view `b`, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += b`, `print(v)`. Slice again after the change. `a[i, j] = x`, `a += 1.0` and writes through `a.view_mut(...)` leave earlier views valid.
 1. For the same reason, assigning to a matrix the result of a non-raising function of its own view no longer compiles, as in `a = a[:, :] * 2.0`. Write `var t = a[:, :] * 2.0` and then `a = t^`. `a[0, 0] = a.unsafe_get(1, 1)` needs a temporary too; `a[0, 0] = a[1, 1]` does not. `a = a * 2.0`, `a = la.transpose(a)` and the other routines exported as `la.<name>` still take the matrix itself. The `scalar_*` routines that are only in `routines.math` and `routines.logic` do not: write `a = a * 2.0` for `a = scalar_mul(a, 2.0)`.
+1. An in-place operator with a scalar no longer compiles on a matrix in a `Dict`, as in `d["x"] += 1.0`. Write `ref m = d["x"]` and then `m += 1.0`.
 
 ## 20261224 (v0.4.0)
 

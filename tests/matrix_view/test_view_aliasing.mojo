@@ -237,6 +237,45 @@ def test_write_through_view_mut_keeps_views_valid() raises:
     testing.assert_equal(v[1, 1], 4.0)
 
 
+def test_scalar_inplace_operator_keeps_views_valid() raises:
+    """`a += 1.0` and the like write elements only, so a view stays usable."""
+    var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+    var v = a[0:2, 1:2]
+    a += 1.0
+    testing.assert_equal(v[1, 0], 5.0)
+    a -= 2.0
+    testing.assert_equal(v[1, 0], 3.0)
+    a *= 6.0
+    testing.assert_equal(v[1, 0], 18.0)
+    a /= 4.0
+    testing.assert_equal(v[1, 0], 4.5)
+    a //= 1.0
+    testing.assert_equal(v[1, 0], 4.0)
+    a %= 3.0
+    testing.assert_equal(v[1, 0], 1.0)
+
+
+def test_scalar_inplace_operator_column_major() raises:
+    """The strided path writes through to a view as well."""
+    var a = la.contiguous(la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]]), "F")
+    var v = a[0:1, 0:2]
+    a += 1.0
+    testing.assert_equal(v[0, 0], 2.0)
+    testing.assert_equal(v[0, 1], 3.0)
+
+
+def test_scalar_inplace_operator_with_own_element() raises:
+    """The scalar is read once, although the first write changes it."""
+    var a = la.matrix[Float64]([[2.0, 4.0], [6.0, 8.0]])
+    a /= a[0, 0]
+    testing.assert_equal(a[0, 0], 1.0)
+    testing.assert_equal(a[1, 1], 4.0)
+    var f = la.contiguous(a, "F")
+    f += f[0, 0]
+    testing.assert_equal(f[0, 0], 2.0)
+    testing.assert_equal(f[1, 1], 5.0)
+
+
 def test_reassign_from_routine_of_itself() raises:
     """`a = f(a)` must compile for the routines that do not raise."""
     var a = la.matrix[Float64]([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])

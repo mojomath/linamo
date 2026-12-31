@@ -116,9 +116,10 @@ struct Matrix[T: Copyable & Deinitable](
     # so do not rename the span to that origin.
     #
     # The compiler cannot know that a `mut self` method keeps the buffer, so
-    # it also rejects a view used after `m += 1.0` or `m.set(...)`. Writes
+    # it also rejects a view used after `m += n` or `m.set(...)`. Writes
     # through a reference or a view, `m[i, j] = x` and
-    # `fill(m.view_mut(...), x)`, leave other views valid.
+    # `fill(m.view_mut(...), x)`, leave other views valid, and so do the
+    # in-place operators with a scalar, which take `ref self`.
     @always_inline
     def _span(ref self) -> Span[Self.ElementType, origin_of(self._data[0])]:
         """Returns the buffer as a span over the origin of its elements."""
@@ -1374,7 +1375,17 @@ struct Matrix[T: Copyable & Deinitable](
     # the free functions in `routines/mutation.mojo` for views.
     #
     # Aliasing (`a += a[:, :]`) is rejected by the borrow checker, which will
-    # not hand out a mutable reference to `a` while a view of it is live.
+    # not pass `a` as `mut self` together with a view of it. That is why the
+    # forms with a matrix on the right take `mut self`.
+    #
+    # [Mojo Miji]
+    # The forms with a scalar have nothing to alias, and take `ref self` with
+    # `where origin_of(self).mut` instead: a borrow that a read-only matrix
+    # does not satisfy. `mut self` tells the compiler that the method may
+    # replace the buffer, which invalidates every view of it; `ref self` does
+    # not, so in `var v = a[:, :]`, `a += 1.0`, `print(v)` the view stays valid
+    # and shows the new values. The kernel only writes elements, which is what
+    # makes this sound.
 
     def __iadd__[
         d: DType, origin: Origin, //
@@ -1390,7 +1401,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __iadd__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise addition with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__add__
@@ -1410,7 +1423,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __isub__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise subtraction with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__sub__
@@ -1418,7 +1433,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __imul__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise multiplication with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__mul__
@@ -1426,7 +1443,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __itruediv__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise division with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__truediv__
@@ -1445,7 +1464,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __ifloordiv__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise floor division with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__floordiv__
@@ -1463,7 +1484,9 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __imod__[
         d: DType, //
-    ](mut self, other: Self.ElementType) where Self.T == Scalar[d]:
+    ](ref self, other: Self.ElementType) where (
+        Self.T == Scalar[d] and origin_of(self).mut
+    ):
         """Performs in-place element-wise modulo with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__mod__

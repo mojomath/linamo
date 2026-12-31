@@ -281,11 +281,12 @@ error: use of invalidated interior reference 'a._data["element"]'
 ```
 
 The compiler cannot see which functions keep the buffer, so passing the matrix
-as a `mut` argument ends the use of earlier views too. That covers `a += 1.0`,
-`a.set(...)`, `a.store(...)`, `sort_inplace(a, axis)`, `swap(a, b)` and any
-function of yours that takes `mut m: Matrix[...]`. Slice again afterwards.
-Writes to single elements, `a[i, j] = x`, and writes through `a.view_mut(...)`
-leave earlier views valid, and those views see the new values.
+as a `mut` argument ends the use of earlier views too. That covers `a += b` with
+a matrix or view `b`, `a.set(...)`, `a.store(...)`, `sort_inplace(a, axis)`,
+`swap(a, b)` and any function of yours that takes `mut m: Matrix[...]`. Slice
+again afterwards. Writes to single elements, `a[i, j] = x`, in-place operators
+with a scalar, `a += 1.0`, and writes through `a.view_mut(...)` leave earlier
+views valid, and those views see the new values.
 
 For the same reason, a matrix cannot always be assigned from a view of itself.
 `a = la.transpose(a)` and `a = a * 2.0` are fine. With a view written out, or
@@ -413,15 +414,16 @@ The audit is mechanical. A method can only hand back the caller's mutability by
 taking `ref self`, so:
 
 ```console
-$ grep -rn "ref self," src/linamo/types/
-src/linamo/types/matrix.mojo:347:        ref self, row: Int, col: Int
-src/linamo/types/matrix.mojo:749:        ref self, x: Slice, y: Slice
+$ grep -rn "ref self," src/linamo/types/ | grep -v "other:"
+src/linamo/types/matrix.mojo:348:        ref self, row: Int, col: Int
+src/linamo/types/matrix.mojo:750:        ref self, x: Slice, y: Slice
 ```
 
 Two lines: element access, and `view_mut`. Both are named in the tables above.
-The private `_span(ref self)`, which both are built on, is the only other
-`ref self` in the directory.
-Anything else appearing there is a hole.
+The second `grep` leaves out the in-place operators with a scalar, which take
+`ref self` but return nothing. The private `_span(ref self)`, which element
+access and `view_mut` are built on, is the only other `ref self` in the
+directory. Anything else appearing there is a hole.
 
 ### Two things that are deliberately absent
 
@@ -904,9 +906,21 @@ Aliasing is a compile error rather than a silent wrong answer:
 a += a[:, :]   # does not compile
 ```
 
-The borrow checker will not produce a mutable reference to `a` while a view
-borrowing `a` is still alive. This is the same mechanism that makes views safe
-in general - no runtime flag, no defensive copy.
+The borrow checker will not pass `a` as `mut self` together with a view of `a`.
+This is the same mechanism that makes views safe in general - no runtime flag,
+no defensive copy.
+
+With a scalar on the right there is nothing to alias, and the operator only
+writes elements, so views of `a` stay valid and see the new values:
+
+```mojo
+var v = a[0:2, 0:1]
+a += 1.0
+print(v)       # the new values
+```
+
+A matrix in a `Dict` needs a reference first, because `d["x"] += 1.0` does not
+compile: write `ref m = d["x"]` and then `m += 1.0`.
 
 <!-- mdbook: page file="comparing.md" -->
 ## Comparing matrices

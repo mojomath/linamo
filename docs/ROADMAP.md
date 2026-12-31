@@ -1349,8 +1349,9 @@ call site keeps it.
 |            | `matrix_rank` and `pinv`. 877 tests, zero warnings.           |
 | 2026-12-31 | Views, iterators and element references carry the interior    |
 |            | origin of the buffer, so using one after its matrix was       |
-|            | reassigned or changed as a whole no longer compiles. Nine     |
+|            | reassigned or changed as a whole no longer compiles. Twelve   |
 |            | programs that must not compile are checked with the tests.    |
 |            | The exported routines that do not raise have an overload for  |
-|            | `Matrix`, so that `a = transpose(a)` compiles. 881 tests,     |
-|            | zero warnings.                                                |
+|            | `Matrix`, so that `a = transpose(a)` compiles. `a += 1.0` and |
+|            | the other scalar forms take `ref self`, which keeps views     |
+|            | valid. 884 tests, zero warnings.                              |

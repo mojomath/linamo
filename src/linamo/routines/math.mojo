@@ -984,14 +984,22 @@ def _scalar_elementwise_inplace[
     dtype: DType,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](mut mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]):
-    """Core in-place scalar element-wise operation, writing into `mat`."""
+](ref mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) where origin_of(
+    mat
+).mut:
+    """Core in-place scalar element-wise operation, writing into `mat`.
+
+    `mat` is a `ref` and not a `mut` argument so that views of it stay valid
+    (see the in-place operators of `Matrix`). The `where` clause makes the
+    cast to a mutable pointer sound, and the body must only write elements,
+    never replace the buffer.
+    """
     var M = mat.nrows()
     var N = mat.ncols()
+    var m_ptr = mat._data.unsafe_ptr().unsafe_mut_cast[True]()
 
     if mat.is_c_contiguous():
         comptime simd_w = simd_width_of[dtype]()
-        var m_ptr = mat._data.unsafe_ptr()
 
         def vec_scalar[
             w: Int
@@ -1009,7 +1017,9 @@ def _scalar_elementwise_inplace[
         for i in range(M):
             for j in range(N):
                 var idx = get_offset(i, j, mat.row_stride(), mat.col_stride())
-                mat._data[idx] = func(mat._data[idx], scalar)
+                m_ptr.unsafe_offset(idx)[] = func(
+                    m_ptr.unsafe_offset(idx)[], scalar
+                )
 
 
 # ===---------------------------------------------------------------------- ===#
