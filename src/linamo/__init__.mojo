@@ -68,18 +68,9 @@ from linamo.types.complex import (
 # ===---------------------------------------------------------------------- ===#
 # Everything a user reaches for is re-exported here, so `import linamo as la`
 # is the only import a program needs and `la.<name>` is the only spelling.
-#
-# The line for the element-wise routines is the operator: a routine an operator
-# already spells is reached by its module path, and one no operator spells is
-# named here. So `mul`, `div` and `pow` are below --- `*` is the matrix product,
-# which leaves the element-wise three without a symbol --- while `add`, `sub`,
-# `floordiv`, `mod`, `neg` and the comparisons are not, since `+`, `-`, `//`,
-# `%`, unary `-`, `<` and `==` say them. The `logical_*` family and
-# `isclose`/`allclose` have no operator at all, so both their matrix and their
-# `scalar_*` forms are here.
 
 from linamo.types.matrix import Matrix
-from linamo.types.matrix_view import MatrixView
+from linamo.types.matrix_view import MatrixView, ReadView, WriteView
 from linamo.types.static_matrix import StaticMatrix
 
 from linamo.routines.creation import (
@@ -126,16 +117,17 @@ from linamo.routines.logic import (
     all,
     allclose,
     any,
+    equal,
+    greater,
+    greater_equal,
     isclose,
+    less,
+    less_equal,
     logical_and,
     logical_not,
     logical_or,
     logical_xor,
-    scalar_allclose,
-    scalar_isclose,
-    scalar_logical_and,
-    scalar_logical_or,
-    scalar_logical_xor,
+    not_equal,
 )
 from linamo.routines.manipulation import (
     astype,
@@ -147,14 +139,20 @@ from linamo.routines.manipulation import (
     reshape_view,
     resize,
 )
-from linamo.routines.math import div, matmul, max, min, mul, pow, prod, cumprod
-from linamo.routines.mutation import (
-    assign,
-    cols_mut,
-    fill,
-    rows_mut,
-    store,
-    view_mut,
+from linamo.routines.math import (
+    add,
+    cumprod,
+    div,
+    floordiv,
+    matmul,
+    max,
+    min,
+    mod,
+    mul,
+    neg,
+    pow,
+    prod,
+    sub,
 )
 from linamo.routines.random import rand, randn, seed
 from linamo.routines.searching import argmax, argmin

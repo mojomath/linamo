@@ -1,13 +1,12 @@
 """Tests of exact boundaries and of arguments that are rarely given."""
 import std.testing as testing
 import linamo as la
-from linamo.routines.mutation import store
 
 
 def test_scalar_allclose_equal_nan() raises:
     var n = la.full[Float64](2, 2, Float64("nan"))
-    testing.assert_true(la.scalar_allclose(n, Float64("nan"), equal_nan=True))
-    testing.assert_false(la.scalar_allclose(n, Float64("nan")))
+    testing.assert_true(la.allclose(n, Float64("nan"), equal_nan=True))
+    testing.assert_false(la.allclose(n, Float64("nan")))
 
 
 def test_corrcoef_is_never_above_one() raises:
@@ -81,7 +80,7 @@ def test_a_store_into_a_view_stops_at_the_edge() raises:
     var m = la.zeros[Float64](3, 5)
     var v = m.view_mut(Slice(0, 3), Slice(0, 4))
     with testing.assert_raises():
-        store[2](v, 0, 3, SIMD[DType.float64, 2](1))
+        v.store[2](0, 3, SIMD[DType.float64, 2](1))
 
 
 def test_numpy_int8_round_trip() raises:

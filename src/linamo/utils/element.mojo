@@ -58,6 +58,8 @@ def dtype_of[T: AnyType]() -> DType:
         return DType.float64
     else:
         comptime assert False, (
-            "`StaticMatrix` holds one SIMD register, so its element type has"
-            " to be a scalar. Use `Matrix` for an element type that is not."
+            "This needs a scalar element type, such as `Float64`."
+            " `StaticMatrix` holds nothing else. Linear algebra on a `Matrix`"
+            " also takes the types that conform to `Numeric` and have an order"
+            " or a magnitude."
         )

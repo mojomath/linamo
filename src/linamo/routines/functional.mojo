@@ -25,9 +25,29 @@ walks columns - `MatrixAxisIter` axis `1`. The inversion happens once, in
 `apply_along_axis`, and nothing above this module sees it.
 """
 
+from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_iter import MatrixAxisIter
 from linamo.types.matrix_view import MatrixView
+
+
+def check_same_shape(a: MatrixView, b: MatrixView) raises:
+    """Raises if the operands of an element-wise operation differ in shape."""
+    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
+        raise ValueError(
+            function="element-wise operation",
+            message=String(
+                "The operands have different shapes, ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                " and ",
+                b.nrows(),
+                "x",
+                b.ncols(),
+                ". Use `broadcast_to` to stretch a row or a column.",
+            ),
+        )
 
 
 def accumulator_dtype[dtype: DType]() -> DType:
@@ -56,7 +76,7 @@ def fold[
     Parameters:
         dtype: The data type of the matrix elements.
         origin: The origin of the view, which is read-only. Everything the
-            library hands out is, apart from `routines.mutation`; call
+            library hands out is, apart from the `_mut` methods; call
             `as_imm()` on a mutable view to reduce it.
         func: The accumulator, called as `func(accumulator, element)`.
 

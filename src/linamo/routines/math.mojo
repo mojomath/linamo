@@ -17,7 +17,11 @@ from linamo.errors import ValueError
 from linamo.types.static_matrix import StaticMatrix
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
-from linamo.routines.functional import apply_along_axis, fold
+from linamo.routines.functional import (
+    apply_along_axis,
+    check_same_shape,
+    fold,
+)
 from linamo.utils.indexing import get_offset
 
 # [Mojo Miji]
@@ -389,9 +393,19 @@ def _matmul_view_simd[
     if a.ncols() != b.nrows():
         raise ValueError(
             function="matmul()",
-            message=(
-                "Inner dimensions of a and b must match for matrix"
-                " multiplication."
+            message=String(
+                "Cannot multiply a ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                " matrix by a ",
+                b.nrows(),
+                "x",
+                b.ncols(),
+                (
+                    " one: the columns of the first and the rows of the second"
+                    " must match."
+                ),
             ),
         )
 
@@ -703,14 +717,15 @@ def matmul[
 
 def _elementwise_view[
     dtype: DType,
+    out: DType,
     origin_a: Origin,
     origin_b: Origin,
     //,
-    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
+    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[out],
 ](
     a: MatrixView[Scalar[dtype], origin_a],
     b: MatrixView[Scalar[dtype], origin_b],
-) raises -> Matrix[Scalar[dtype]]:
+) raises -> Matrix[Scalar[out]]:
     """Core element-wise binary operation on two MatrixView operands.
 
     When both operands are C-contiguous, a SIMD-vectorised fast path is
@@ -719,15 +734,11 @@ def _elementwise_view[
 
     The result is always a freshly allocated, C-contiguous Matrix.
     """
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="_elementwise_view()",
-            message="Input matrices must have the same shape.",
-        )
+    check_same_shape(a, b)
     var M = a.nrows()
     var N = a.ncols()
     var total = M * N
-    var result = Matrix[Scalar[dtype]](M, N, N, 1)
+    var result = Matrix[Scalar[out]](M, N, N, 1)
 
     if a.is_c_contiguous() and b.is_c_contiguous():
         # Fast SIMD path: both operands are dense row-major, so we can do a
@@ -743,7 +754,7 @@ def _elementwise_view[
         ](idx: Int) {mut result, imm a_ptr, imm b_ptr, imm a_off, imm b_off,}:
             var a_chunk = a_ptr.unsafe_load[width=w](a_off + idx)
             var b_chunk = b_ptr.unsafe_load[width=w](b_off + idx)
-            var res = SIMD[dtype, w](0)
+            var res = SIMD[out, w]()
 
             comptime for lane in range(w):
                 res[lane] = func(a_chunk[lane], b_chunk[lane])
@@ -766,14 +777,12 @@ def _elementwise_view[
 
 def _scalar_elementwise_view[
     dtype: DType,
+    out: DType,
     origin: Origin,
     //,
-    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](
-    mat: MatrixView[Scalar[dtype], origin],
-    scalar: Scalar[dtype],
-) -> Matrix[
-    Scalar[dtype]
+    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[out],
+](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
+    Scalar[out]
 ]:
     """Core scalar–matrix element-wise operation on a MatrixView operand.
 
@@ -785,7 +794,7 @@ def _scalar_elementwise_view[
     var M = mat.nrows()
     var N = mat.ncols()
     var total = M * N
-    var result = Matrix[Scalar[dtype]](M, N, N, 1)
+    var result = Matrix[Scalar[out]](M, N, N, 1)
 
     if mat.is_c_contiguous():
         comptime simd_w = simd_width_of[dtype]()
@@ -797,7 +806,7 @@ def _scalar_elementwise_view[
         ](idx: Int) {mut result, imm m_ptr, imm m_off, imm scalar,}:
             var m_chunk = m_ptr.unsafe_load[width=w](m_off + idx)
             var s_chunk = SIMD[dtype, w](scalar)
-            var res = SIMD[dtype, w](0)
+            var res = SIMD[out, w]()
 
             comptime for lane in range(w):
                 res[lane] = func(m_chunk[lane], s_chunk[lane])
@@ -886,7 +895,7 @@ def div[
 # One signature each; a `Matrix` operand converts implicitly.
 
 
-def scalar_add[
+def add[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -895,7 +904,7 @@ def scalar_add[
     return _scalar_elementwise_view[func=Scalar[dtype].__add__](mat, scalar)
 
 
-def scalar_sub[
+def sub[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -904,7 +913,7 @@ def scalar_sub[
     return _scalar_elementwise_view[func=Scalar[dtype].__sub__](mat, scalar)
 
 
-def scalar_mul[
+def mul[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -913,7 +922,7 @@ def scalar_mul[
     return _scalar_elementwise_view[func=Scalar[dtype].__mul__](mat, scalar)
 
 
-def scalar_div[
+def div[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -929,41 +938,32 @@ def scalar_div[
 # The in-place operators (`+=`, `-=`, ...) must not: they write back through
 # the left operand's own strides, so a matrix that is a transpose or a
 # non-contiguous buffer stays exactly where it is.
-#
-# The target is a `Matrix` rather than a `MatrixView`. A view is generic over
-# `origin`, and Mojo checks a body against every instantiation including the
-# read-only one, so nothing writing through `self._data` can be defined on it —
-# the same constraint that pushed bulk writes into `routines/mutation.mojo`.
 
 
 def _elementwise_inplace[
     dtype: DType,
-    origin_b: Origin,
+    origin: Origin,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](mut a: Matrix[Scalar[dtype]], b: MatrixView[Scalar[dtype], origin_b]) raises:
-    """Core in-place element-wise binary operation, writing into `a`.
+](
+    a: MatrixView[Scalar[dtype], origin], b: MatrixView[Scalar[dtype], _]
+) raises where origin.mut:
+    """Applies `a[i, j] = func(a[i, j], b[i, j])` to every element.
 
-    When both operands are C-contiguous, a SIMD-vectorised fast path is taken.
-    Otherwise a stride-aware double loop writes through `a`'s own strides.
+    The operands may not overlap, which the borrow checker ensures: `a` borrows
+    its buffer exclusively. With both C-contiguous, a SIMD path is taken.
     """
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="_elementwise_inplace()",
-            message="Input matrices must have the same shape.",
-        )
+    check_same_shape(a, b)
     var M = a.nrows()
     var N = a.ncols()
+    var a_ptr = a._mut_ptr()
 
     if a.is_c_contiguous() and b.is_c_contiguous():
         comptime simd_w = simd_width_of[dtype]()
-        var a_ptr = a._data.unsafe_ptr()
         var b_ptr = b._data.unsafe_ptr()
         var b_off = b.offset()
 
-        def vec_op[
-            w: Int
-        ](idx: Int) {imm a_ptr, imm b_ptr, imm b_off,}:
+        def vec_op[w: Int](idx: Int) {imm a_ptr, imm b_ptr, imm b_off}:
             var a_chunk = a_ptr.unsafe_load[width=w](idx)
             var b_chunk = b_ptr.unsafe_load[width=w](b_off + idx)
             var res = SIMD[dtype, w](0)
@@ -977,48 +977,40 @@ def _elementwise_inplace[
         for i in range(M):
             for j in range(N):
                 var idx = get_offset(i, j, a.row_stride(), a.col_stride())
-                a._data[idx] = func(a._data[idx], b[i, j])
+                a_ptr.unsafe_offset(idx)[] = func(
+                    a_ptr.unsafe_offset(idx)[], b[i, j]
+                )
 
 
 def _scalar_elementwise_inplace[
     dtype: DType,
+    origin: Origin,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](ref mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) where origin_of(
-    mat
-).mut:
-    """Core in-place scalar element-wise operation, writing into `mat`.
+](a: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) where origin.mut:
+    """Applies `a[i, j] = func(a[i, j], scalar)` to every element."""
+    var M = a.nrows()
+    var N = a.ncols()
+    var a_ptr = a._mut_ptr()
 
-    `mat` is a `ref` and not a `mut` argument so that views of it stay valid
-    (see the in-place operators of `Matrix`). The `where` clause makes the
-    cast to a mutable pointer sound, and the body must only write elements,
-    never replace the buffer.
-    """
-    var M = mat.nrows()
-    var N = mat.ncols()
-    var m_ptr = mat._data.unsafe_ptr().unsafe_mut_cast[True]()
-
-    if mat.is_c_contiguous():
+    if a.is_c_contiguous():
         comptime simd_w = simd_width_of[dtype]()
 
-        def vec_scalar[
-            w: Int
-        ](idx: Int) {imm m_ptr, imm scalar,}:
-            var m_chunk = m_ptr.unsafe_load[width=w](idx)
-            var s_chunk = SIMD[dtype, w](scalar)
+        def vec_scalar[w: Int](idx: Int) {imm a_ptr, imm scalar}:
+            var chunk = a_ptr.unsafe_load[width=w](idx)
             var res = SIMD[dtype, w](0)
 
             comptime for lane in range(w):
-                res[lane] = func(m_chunk[lane], s_chunk[lane])
-            m_ptr.unsafe_store[width=w](idx, res)
+                res[lane] = func(chunk[lane], scalar)
+            a_ptr.unsafe_store[width=w](idx, res)
 
         vectorize[simd_w](M * N, vec_scalar)
     else:
         for i in range(M):
             for j in range(N):
-                var idx = get_offset(i, j, mat.row_stride(), mat.col_stride())
-                m_ptr.unsafe_offset(idx)[] = func(
-                    m_ptr.unsafe_offset(idx)[], scalar
+                var idx = get_offset(i, j, a.row_stride(), a.col_stride())
+                a_ptr.unsafe_offset(idx)[] = func(
+                    a_ptr.unsafe_offset(idx)[], scalar
                 )
 
 
@@ -1051,6 +1043,13 @@ def _rdiv_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
 # --------------------------------------------------------------------------- #
 # floordiv
 # --------------------------------------------------------------------------- #
+
+
+def neg[
+    dtype: DType, origin: Origin, //
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
+    """Negates every element of a matrix or view."""
+    return _rsub(a, Scalar[dtype](0))
 
 
 def floordiv[
@@ -1124,7 +1123,7 @@ def pow[
 # One signature each; a `Matrix` operand converts implicitly.
 
 
-def scalar_floordiv[
+def floordiv[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -1135,7 +1134,7 @@ def scalar_floordiv[
     )
 
 
-def scalar_mod[
+def mod[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -1144,7 +1143,7 @@ def scalar_mod[
     return _scalar_elementwise_view[func=Scalar[dtype].__mod__](mat, scalar)
 
 
-def scalar_pow[
+def pow[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -1157,11 +1156,11 @@ def scalar_pow[
     """
     comptime if dtype.is_integral() and dtype.is_signed():
         if scalar < 0:
-            _raise_negative_integer_power("scalar_pow()")
+            _raise_negative_integer_power("pow()")
     return _scalar_elementwise_view[func=Scalar[dtype].__pow__](mat, scalar)
 
 
-def scalar_rsub[
+def _rsub[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -1171,7 +1170,7 @@ def scalar_rsub[
     return _scalar_elementwise_view[func=_rsub_op[dtype]](mat, scalar)
 
 
-def scalar_rdiv[
+def _rdiv[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
@@ -1480,36 +1479,31 @@ def cumprod[
 
 def _elementwise_numeric[
     T: Numeric,
-    origin_a: Origin,
-    origin_b: Origin,
+    U: Copyable & Deinitable,
     //,
-    func: def(T, T) raises thin -> T,
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
+    func: def(T, T) raises thin -> U,
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[U]:
     """Core element-wise binary operation on two views of the same shape.
 
     The result is always a freshly allocated, C-contiguous matrix.
     """
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="_elementwise_numeric()",
-            message="Input matrices must have the same shape.",
-        )
-    var buffer = List[T](capacity=a.nrows() * a.ncols())
+    check_same_shape(a, b)
+    var buffer = List[U](capacity=a.size())
     for i in range(a.nrows()):
         for j in range(a.ncols()):
             buffer.append(func(a[i, j], b[i, j]))
-    return Matrix[T](buffer^, a.nrows(), a.ncols(), a.ncols(), 1)
+    return Matrix[U](buffer^, a.nrows(), a.ncols(), a.ncols(), 1)
 
 
 def _scalar_elementwise_numeric[
-    T: Numeric, origin: Origin, //, func: def(T, T) raises thin -> T
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
+    T: Numeric, U: Copyable & Deinitable, //, func: def(T, T) raises thin -> U
+](mat: MatrixView[T, _], scalar: T) raises -> Matrix[U]:
     """Core scalar-matrix element-wise operation on one view."""
-    var buffer = List[T](capacity=mat.nrows() * mat.ncols())
+    var buffer = List[U](capacity=mat.size())
     for i in range(mat.nrows()):
         for j in range(mat.ncols()):
             buffer.append(func(mat[i, j], scalar))
-    return Matrix[T](buffer^, mat.nrows(), mat.ncols(), mat.ncols(), 1)
+    return Matrix[U](buffer^, mat.nrows(), mat.ncols(), mat.ncols(), 1)
 
 
 def add[
@@ -1543,28 +1537,28 @@ def div[
     return _elementwise_numeric[func=T.__truediv__](a, b)
 
 
-def scalar_add[
+def add[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Adds a value to every element of a matrix or view."""
     return _scalar_elementwise_numeric[func=T.__add__](mat, scalar)
 
 
-def scalar_sub[
+def sub[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Subtracts a value from every element of a matrix or view."""
     return _scalar_elementwise_numeric[func=T.__sub__](mat, scalar)
 
 
-def scalar_mul[
+def mul[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Multiplies every element of a matrix or view by a value."""
     return _scalar_elementwise_numeric[func=T.__mul__](mat, scalar)
 
 
-def scalar_div[
+def div[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Divides every element of a matrix or view by a value."""
@@ -1590,14 +1584,14 @@ def _rdiv_numeric[T: Numeric](a: T, b: T) raises -> T:
     return b / a
 
 
-def scalar_rsub[
+def _rsub[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Subtracts every element of a matrix or view from a value."""
     return _scalar_elementwise_numeric[func=_rsub_numeric[T]](mat, scalar)
 
 
-def scalar_rdiv[
+def _rdiv[
     T: Numeric, origin: Origin, //
 ](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
     """Divides a value by every element of a matrix or view."""
@@ -1620,9 +1614,19 @@ def matmul[
     if a.ncols() != b.nrows():
         raise ValueError(
             function="matmul()",
-            message=(
-                "Inner dimensions of a and b must match for matrix"
-                " multiplication."
+            message=String(
+                "Cannot multiply a ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                " matrix by a ",
+                b.nrows(),
+                "x",
+                b.ncols(),
+                (
+                    " one: the columns of the first and the rows of the second"
+                    " must match."
+                ),
             ),
         )
     var M = a.nrows()

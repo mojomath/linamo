@@ -16,9 +16,7 @@ into a library with only two dimensions would make `sort(m)` read like
 `sort` and `argsort` allocate a result and leave the operand untouched.
 `sort_inplace` takes the matrix itself by mutable reference and rewrites it
 through its own strides, so a transposed or column-major matrix keeps its
-layout. It takes a `Matrix` rather than a `MatrixView` for the reason given in
-`routines/mutation.mojo`: a view is generic over `origin` and Mojo checks a
-body against the read-only instantiation too.
+layout.
 
 Nothing here needs a dtype. Sorting asks its element type to compare and to
 copy, both of which the *standard library* `Comparable` and `Copyable` already

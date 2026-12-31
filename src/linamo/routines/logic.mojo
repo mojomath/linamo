@@ -13,120 +13,30 @@ from std.algorithm import vectorize
 from std.math import isfinite, isnan
 from std.sys import simd_width_of
 
+from decimo import Numeric
+
 from linamo.errors import ValueError
+from linamo.routines.functional import check_same_shape
+from linamo.routines.math import (
+    _elementwise_numeric,
+    _elementwise_view,
+    _scalar_elementwise_numeric,
+    _scalar_elementwise_view,
+)
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
-from linamo.utils.indexing import get_offset
 
 
-# --------------------------------------------------------------------------- #
-# Core view-based comparison implementation
-# --------------------------------------------------------------------------- #
+def _equal_element[
+    T: Equatable & Copyable & Deinitable
+](a: T, b: T) raises -> Scalar[DType.bool]:
+    return a == b
 
 
-def _compare_view[
-    dtype: DType,
-    origin_a: Origin,
-    origin_b: Origin,
-    //,
-    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[DType.bool],
-](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
-) raises -> Matrix[Scalar[DType.bool]]:
-    """Core element-wise comparison of two MatrixView operands.
-
-    When both operands are C-contiguous, a SIMD-vectorised fast path is taken.
-    Otherwise, a stride-aware double loop is used.
-
-    The comparison itself is applied lane-by-lane rather than with SIMD's
-    `gt`/`lt` methods: the kernel arrives as a `Scalar`-to-`Scalar` parameter,
-    and Mojo reserves the `<`/`>` operators for `Scalar` widths anyway. The
-    resulting boolean vector is still stored in one shot.
-
-    The result is always a freshly allocated, C-contiguous `Matrix[bool]`.
-    """
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="_compare_view()",
-            message="Input matrices must have the same shape.",
-        )
-    var M = a.nrows()
-    var N = a.ncols()
-    var total = M * N
-    var result = Matrix[Scalar[DType.bool]](M, N, N, 1)
-
-    if a.is_c_contiguous() and b.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
-        var a_ptr = a._data.unsafe_ptr()
-        var b_ptr = b._data.unsafe_ptr()
-        var a_off = a.offset()
-        var b_off = b.offset()
-
-        def vec_cmp[
-            w: Int
-        ](idx: Int) {mut result, imm a_ptr, imm b_ptr, imm a_off, imm b_off,}:
-            var a_chunk = a_ptr.unsafe_load[width=w](a_off + idx)
-            var b_chunk = b_ptr.unsafe_load[width=w](b_off + idx)
-            var res = SIMD[DType.bool, w](fill=False)
-
-            comptime for lane in range(w):
-                res[lane] = func(a_chunk[lane], b_chunk[lane])
-            result._data.unsafe_ptr().unsafe_store[width=w](idx, res)
-
-        vectorize[simd_w](total, vec_cmp)
-    else:
-        for i in range(M):
-            for j in range(N):
-                result._data[i * N + j] = func(a[i, j], b[i, j])
-
-    return result^
-
-
-# --------------------------------------------------------------------------- #
-# Core view-based scalar comparison implementation
-# --------------------------------------------------------------------------- #
-
-
-def _scalar_compare_view[
-    dtype: DType,
-    origin: Origin,
-    //,
-    func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[DType.bool],
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[DType.bool]
-]:
-    """Core element-wise comparison of a MatrixView against a scalar.
-
-    The result is always a freshly allocated, C-contiguous `Matrix[bool]`.
-    """
-    var M = mat.nrows()
-    var N = mat.ncols()
-    var total = M * N
-    var result = Matrix[Scalar[DType.bool]](M, N, N, 1)
-
-    if mat.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
-        var m_ptr = mat._data.unsafe_ptr()
-        var m_off = mat.offset()
-
-        def vec_cmp[
-            w: Int
-        ](idx: Int) {mut result, imm m_ptr, imm m_off, imm scalar,}:
-            var m_chunk = m_ptr.unsafe_load[width=w](m_off + idx)
-            var res = SIMD[DType.bool, w](fill=False)
-
-            comptime for lane in range(w):
-                res[lane] = func(m_chunk[lane], scalar)
-            result._data.unsafe_ptr().unsafe_store[width=w](idx, res)
-
-        vectorize[simd_w](total, vec_cmp)
-    else:
-        for i in range(M):
-            for j in range(N):
-                result._data[i * N + j] = func(mat[i, j], scalar)
-
-    return result^
+def _not_equal_element[
+    T: Equatable & Copyable & Deinitable
+](a: T, b: T) raises -> Scalar[DType.bool]:
+    return a != b
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -149,17 +59,19 @@ def greater[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than comparison, `a > b`."""
-    return _compare_view[func=Scalar[dtype].__gt__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__gt__](a, b)
 
 
-def scalar_greater[
+def greater[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than comparison of a matrix view against a scalar.
     """
-    return _scalar_compare_view[func=Scalar[dtype].__gt__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__gt__](
+        mat, scalar
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -174,17 +86,19 @@ def greater_equal[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than-or-equal comparison, `a >= b`."""
-    return _compare_view[func=Scalar[dtype].__ge__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__ge__](a, b)
 
 
-def scalar_greater_equal[
+def greater_equal[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise greater-than-or-equal comparison of a matrix view against a scalar.
     """
-    return _scalar_compare_view[func=Scalar[dtype].__ge__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__ge__](
+        mat, scalar
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -199,16 +113,18 @@ def less[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than comparison, `a < b`."""
-    return _compare_view[func=Scalar[dtype].__lt__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__lt__](a, b)
 
 
-def scalar_less[
+def less[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than comparison of a matrix view against a scalar."""
-    return _scalar_compare_view[func=Scalar[dtype].__lt__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__lt__](
+        mat, scalar
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -223,17 +139,19 @@ def less_equal[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than-or-equal comparison, `a <= b`."""
-    return _compare_view[func=Scalar[dtype].__le__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__le__](a, b)
 
 
-def scalar_less_equal[
+def less_equal[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise less-than-or-equal comparison of a matrix view against a scalar.
     """
-    return _scalar_compare_view[func=Scalar[dtype].__le__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__le__](
+        mat, scalar
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -248,16 +166,34 @@ def equal[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise equality comparison, `a == b`."""
-    return _compare_view[func=Scalar[dtype].__eq__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](a, b)
 
 
-def scalar_equal[
+def equal[
+    T: Numeric & Equatable, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise comparison, `a == b`, of exact or complex matrices."""
+    return _elementwise_numeric[func=_equal_element[T]](a, b)
+
+
+def equal[
+    T: Numeric & Equatable, //
+](a: MatrixView[T, _], b: T) raises -> Matrix[Scalar[DType.bool]]:
+    """Element-wise comparison of an exact or complex matrix with a value."""
+    return _scalar_elementwise_numeric[func=_equal_element[T]](a, b)
+
+
+def equal[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise equality comparison of a matrix view against a scalar."""
-    return _scalar_compare_view[func=Scalar[dtype].__eq__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](
+        mat, scalar
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -272,16 +208,34 @@ def not_equal[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise inequality comparison, `a != b`."""
-    return _compare_view[func=Scalar[dtype].__ne__](a, b)
+    return _elementwise_view[out=DType.bool, func=Scalar[dtype].__ne__](a, b)
 
 
-def scalar_not_equal[
+def not_equal[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise inequality comparison of a matrix view against a scalar."""
-    return _scalar_compare_view[func=Scalar[dtype].__ne__](mat, scalar)
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__ne__](
+        mat, scalar
+    )
+
+
+def not_equal[
+    T: Numeric & Equatable, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise comparison, `a != b`, of exact or complex matrices."""
+    return _elementwise_numeric[func=_not_equal_element[T]](a, b)
+
+
+def not_equal[
+    T: Numeric & Equatable, //
+](a: MatrixView[T, _], b: T) raises -> Matrix[Scalar[DType.bool]]:
+    """Element-wise comparison of an exact or complex matrix with a value."""
+    return _scalar_elementwise_numeric[func=_not_equal_element[T]](a, b)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -339,11 +293,7 @@ def _isclose_view[
 
     The result is always a freshly allocated, C-contiguous `Matrix[bool]`.
     """
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="_isclose_view()",
-            message="Input matrices must have the same shape.",
-        )
+    check_same_shape(a, b)
     var M = a.nrows()
     var N = a.ncols()
     var total = M * N
@@ -483,7 +433,7 @@ def isclose[
     return _isclose_view(a, b, rtol, atol, equal_nan)
 
 
-def scalar_isclose[
+def isclose[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin],
@@ -551,11 +501,7 @@ def allclose[
         "isclose and allclose require a floating-point dtype: integers are"
         " exact, so `equal` is the comparison for them"
     )
-    if a.nrows() != b.nrows() or a.ncols() != b.ncols():
-        raise ValueError(
-            function="allclose()",
-            message="Input matrices must have the same shape.",
-        )
+    check_same_shape(a, b)
     for i in range(a.nrows()):
         for j in range(a.ncols()):
             if not _isclose_element(a[i, j], b[i, j], rtol, atol, equal_nan):
@@ -563,7 +509,7 @@ def allclose[
     return True
 
 
-def scalar_allclose[
+def allclose[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin],
@@ -644,16 +590,20 @@ def logical_and[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise conjunction: True where both operands are non-zero."""
-    return _compare_view[func=_logical_and_element[dtype]](a, b)
+    return _elementwise_view[out=DType.bool, func=_logical_and_element[dtype]](
+        a, b
+    )
 
 
-def scalar_logical_and[
+def logical_and[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise conjunction of a matrix view with a single value."""
-    return _scalar_compare_view[func=_logical_and_element[dtype]](mat, scalar)
+    return _scalar_elementwise_view[
+        out=DType.bool, func=_logical_and_element[dtype]
+    ](mat, scalar)
 
 
 def logical_or[
@@ -663,16 +613,20 @@ def logical_or[
     b: MatrixView[Scalar[dtype], origin_b],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise disjunction: True where either operand is non-zero."""
-    return _compare_view[func=_logical_or_element[dtype]](a, b)
+    return _elementwise_view[out=DType.bool, func=_logical_or_element[dtype]](
+        a, b
+    )
 
 
-def scalar_logical_or[
+def logical_or[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise disjunction of a matrix view with a single value."""
-    return _scalar_compare_view[func=_logical_or_element[dtype]](mat, scalar)
+    return _scalar_elementwise_view[
+        out=DType.bool, func=_logical_or_element[dtype]
+    ](mat, scalar)
 
 
 def logical_xor[
@@ -683,16 +637,20 @@ def logical_xor[
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise exclusive disjunction: True where exactly one is non-zero.
     """
-    return _compare_view[func=_logical_xor_element[dtype]](a, b)
+    return _elementwise_view[out=DType.bool, func=_logical_xor_element[dtype]](
+        a, b
+    )
 
 
-def scalar_logical_xor[
+def logical_xor[
     dtype: DType, origin: Origin, //
 ](
     mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
 ) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise exclusive disjunction with a single value."""
-    return _scalar_compare_view[func=_logical_xor_element[dtype]](mat, scalar)
+    return _scalar_elementwise_view[
+        out=DType.bool, func=_logical_xor_element[dtype]
+    ](mat, scalar)
 
 
 def logical_not[
@@ -715,7 +673,7 @@ def logical_not[
     Returns:
         A boolean matrix of the same shape as `mat`.
     """
-    return _scalar_compare_view[func=Scalar[dtype].__eq__](
+    return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](
         mat, Scalar[dtype](0)
     )
 

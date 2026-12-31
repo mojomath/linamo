@@ -3,70 +3,27 @@
 
 @always_inline
 def get_offset(
-    row: Int, col: Int, row_stride: Int, col_stride: Int, initial_offset: Int
+    row: Int, col: Int, row_stride: Int, col_stride: Int, offset: Int = 0
 ) -> Int:
-    """Calculates the linear offset in a buffer for given indices.
-
-    This function computes the position of an element in a 1D buffer based on
-    its 2D indices, strides, and an optional initial offset.
+    """Returns the position of an element in the buffer.
 
     Args:
-        row: The row index of the element to access.
-        col: The column index of the element to access.
-        row_stride: The stride for the row dimension.
-        col_stride: The stride for the column dimension.
-        initial_offset: An optional offset to add to the computed position.
-            Defaults to 0. Useful for views or slices.
+        row: The row index.
+        col: The column index.
+        row_stride: The step between two rows.
+        col_stride: The step between two columns.
+        offset: The position of element `[0, 0]`.
 
     Returns:
-        The linear offset in the buffer where the element is located.
-
-    Examples:
-        # For a matrix with row-major layout (row_stride=4, col_stride=1):
-        get_offset(2, 3, 4, 1, 1)  # Returns 12 (2*4 + 3*1 + 1).
-
-        # For a matrix with column-major layout (row_stride=1, col_stride=4):
-        get_offset(2, 3, 1, 4, 0)  # Returns 14 (2*1 + 3*4).
+        `offset + row * row_stride + col * col_stride`.
     """
-    return initial_offset + row * row_stride + col * col_stride
-
-
-@always_inline
-def get_offset(row: Int, col: Int, row_stride: Int, col_stride: Int) -> Int:
-    """Calculates the linear offset in a buffer for given indices.
-
-    This function computes the position of an element in a 1D buffer
-    based on its 2D indices, strides, and an optional initial offset.
-
-    Args:
-        row: The row index of the element to access.
-        col: The column index of the element to access.
-        row_stride: The stride for the row dimension.
-        col_stride: The stride for the column dimension.
-
-    Returns:
-        The linear offset in the buffer where the element is located.
-
-    Examples:
-        # For a matrix with row-major layout (row_stride=4, col_stride=1):
-        get_offset(2, 3, 4, 1)  # Returns 11 (2*4 + 3*1).
-
-        # For a matrix with column-major layout (row_stride=1, col_stride=4):
-        get_offset(2, 3, 1, 4)  # Returns 14 (2*1 + 3*4).
-    """
-    return row * row_stride + col * col_stride
+    return offset + row * row_stride + col * col_stride
 
 
 @always_inline
 def indices_within_bounds(row: Int, col: Int, nrows: Int, ncols: Int) -> Bool:
     """Checks if the given row and column indices are within bounds."""
     return (row >= 0) and (row < nrows) and (col >= 0) and (col < ncols)
-
-
-@always_inline
-def indices_out_of_bounds(row: Int, col: Int, nrows: Int, ncols: Int) -> Bool:
-    """Checks if the given row and column indices are out of bounds."""
-    return (row < 0) or (row >= nrows) or (col < 0) or (col >= ncols)
 
 
 @always_inline
@@ -93,9 +50,8 @@ def layout_fits_buffer(
         return False
     if nrows == 0 or ncols == 0:
         return True
-    return (
-        nrows <= length // ncols
-        and (nrows - 1) * row_stride + (ncols - 1) * col_stride < length
+    return nrows <= length // ncols and view_fits_buffer(
+        nrows, ncols, row_stride, col_stride, 0, length
     )
 
 
@@ -116,9 +72,9 @@ def view_fits_buffer(
     if offset < 0 or offset >= length:
         return False
     # Bounded before the products below, which could wrap around otherwise.
-    if row_stride != 0 and nrows - 1 > length // abs(row_stride):
+    if nrows > 1 and row_stride != 0 and nrows - 1 > length // abs(row_stride):
         return False
-    if col_stride != 0 and ncols - 1 > length // abs(col_stride):
+    if ncols > 1 and col_stride != 0 and ncols - 1 > length // abs(col_stride):
         return False
     var r = (nrows - 1) * row_stride
     var c = (ncols - 1) * col_stride

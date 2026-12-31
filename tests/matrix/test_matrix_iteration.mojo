@@ -5,13 +5,6 @@ on Matrix and MatrixView.
 
 import std.testing as testing
 import linamo as la
-from linamo.routines.mutation import (
-    assign,
-    fill,
-    rows_mut,
-    store,
-    view_mut,
-)
 
 
 def test_len_is_row_count() raises:
@@ -76,7 +69,7 @@ def test_iteration_over_view_is_zero_copy() raises:
     walk has to be asked for by name.
     """
     var mat = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    for row in rows_mut(mat):
+    for row in mat.rows_mut():
         row[0, 0] = 99.0
     testing.assert_equal(mat[0, 0], 99.0)
     testing.assert_equal(mat[1, 0], 99.0)
@@ -116,19 +109,16 @@ def test_matrix_store() raises:
 
 
 def test_view_store_contiguous_and_strided() raises:
-    """The view `store` routine handles both layouts."""
+    """The `store` of a view handles both layouts."""
     var mat = la.matrix[Float64]([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
-    store[width=2](
-        view_mut(mat, Slice(0, 2), Slice(0, 4)),
-        0,
-        0,
-        SIMD[DType.float64, 2](1.0, 2.0),
+    mat.view_mut(Slice(0, 2), Slice(0, 4)).store[2](
+        0, 0, SIMD[DType.float64, 2](1.0, 2.0)
     )
     testing.assert_equal(mat[0, 0], 1.0)
     testing.assert_equal(mat[0, 1], 2.0)
 
-    var strided = view_mut(mat, Slice(0, 2), Slice(0, 4, 2))
-    store[width=2](strided, 1, 0, SIMD[DType.float64, 2](5.0, 6.0))
+    var strided = mat.view_mut(Slice(0, 2), Slice(0, 4, 2))
+    strided.store[2](1, 0, SIMD[DType.float64, 2](5.0, 6.0))
     testing.assert_equal(mat[1, 0], 5.0)
     testing.assert_equal(mat[1, 2], 6.0)
 
@@ -149,11 +139,8 @@ def test_set_region_scalar() raises:
 def test_fill_region_through_view() raises:
     """The view `fill` routine writes through to the owner."""
     var mat = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    fill(
-        view_mut(mat, Slice(0, 2), Slice(0, 2)),
-        Slice(0, 1),
-        Slice(0, 2),
-        Float64(-1.0),
+    mat.view_mut(Slice(0, 2), Slice(0, 2)).set(
+        Slice(0, 1), Slice(0, 2), Float64(-1.0)
     )
     testing.assert_equal(mat[0, 0], -1.0)
     testing.assert_equal(mat[0, 1], -1.0)
@@ -168,7 +155,7 @@ def whole_view_fill_needs_no_try[
     This `def` carries no `raises`, so it would not compile if the whole-view
     scalar write could fail. That is the assertion; the body is incidental.
     """
-    fill(v, 5.0)
+    v.set(5.0)
 
 
 def test_fill_whole_view_does_not_raise() raises:
@@ -183,7 +170,7 @@ def test_fill_whole_view_does_not_raise() raises:
 def test_fill_whole_view_covers_strided() raises:
     """The whole-view write visits every element of a strided view."""
     var mat = la.matrix[Float64]([[0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]])
-    fill(view_mut(mat, Slice(0, 2), Slice(0, 4, 2)), Float64(9.0))
+    mat.view_mut(Slice(0, 2), Slice(0, 4, 2)).set(Float64(9.0))
     testing.assert_equal(mat[0, 0], 9.0)
     testing.assert_equal(mat[0, 2], 9.0)
     testing.assert_equal(mat[1, 0], 9.0)
@@ -219,12 +206,7 @@ def test_assign_into_view() raises:
     """The view `assign` routine writes through to the owner."""
     var mat = la.matrix[Float64]([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     var src = la.matrix[Float64]([[5.0, 6.0]])
-    assign(
-        view_mut(mat, Slice(0, 2), Slice(0, 3)),
-        Slice(0, 1),
-        Slice(1, 3),
-        src,
-    )
+    mat.view_mut(Slice(0, 2), Slice(0, 3)).set(Slice(0, 1), Slice(1, 3), src)
     testing.assert_equal(mat[0, 1], 5.0)
     testing.assert_equal(mat[0, 2], 6.0)
     testing.assert_equal(mat[0, 0], 0.0)
@@ -234,7 +216,7 @@ def test_assign_whole_view() raises:
     """`assign(v, src)` copies into every element of the view."""
     var mat = la.matrix[Float64]([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     var src = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    assign(view_mut(mat, Slice(0, 2), Slice(1, 3)), src)
+    mat.view_mut(Slice(0, 2), Slice(1, 3)).set(src)
     testing.assert_equal(mat[0, 1], 1.0)
     testing.assert_equal(mat[0, 2], 2.0)
     testing.assert_equal(mat[1, 1], 3.0)
@@ -247,7 +229,7 @@ def test_assign_whole_view_shape_mismatch_raises() raises:
     var mat = la.matrix[Float64]([[0.0, 0.0], [0.0, 0.0]])
     var src = la.matrix[Float64]([[1.0, 2.0, 3.0]])
     with testing.assert_raises():
-        assign(view_mut(mat, Slice(0, 2), Slice(0, 2)), src)
+        mat.view_mut(Slice(0, 2), Slice(0, 2)).set(src)
 
 
 def test_to_matrix_materialises_strided_view() raises:
@@ -275,7 +257,7 @@ def test_to_matrix_is_independent_of_source() raises:
 def test_view_handle_copy_is_implicit() raises:
     """A view is an O(1) handle, so plain assignment copies the handle."""
     var mat = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    var v = view_mut(mat, Slice(0, 2), Slice(0, 2))
+    var v = mat.view_mut(Slice(0, 2), Slice(0, 2))
     var v2 = v
     v2[0, 0] = 42.0
     # Both handles see the same buffer.

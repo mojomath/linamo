@@ -15,7 +15,6 @@ from linamo.traits.conjugable import Conjugable
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
-from linamo.utils.indexing import get_offset
 
 # ===---------------------------------------------------------------------- ===#
 # Transpose
@@ -61,13 +60,6 @@ def transpose[
     )
 
 
-# [Mojo Miji]
-# A function that does not raise builds its result directly in the variable that
-# is assigned to. In `a = transpose(a)` that is `a`, whose elements the view
-# argument borrows, and the compiler rejects the overlap. A `Matrix` argument
-# has no origin in its type, so there the compiler makes a temporary. Hence this
-# overload, and the ones of `conj_transpose`, `logical_not`, `scalar_logical_*`
-# and `*_like`. A routine that raises does not need one.
 # ===---------------------------------------------------------------------- ===#
 # Conjugate transpose
 # ===---------------------------------------------------------------------- ===#
@@ -79,47 +71,17 @@ def transpose[
 # negative or complex, and every energy argument built on it fails.
 #
 # Conjugation is the identity on a real element, so this is offered for every
-# element type rather than for complex alone: an algorithm written in terms of
-# `conj_transpose` is then correct over both, and reads the same in the two
-# places. The generic overload below is exactly `transpose`; only the complex
-# one conjugates.
+# element type: an algorithm written with `conj_transpose` is correct over both.
 
 
 def conj_transpose[
     T: Copyable & Deinitable, origin: Origin, //
-](view: MatrixView[T, origin]) raises Never -> Matrix[T] where not conforms_to(
-    T, Conjugable
-):
-    """Returns the conjugate transpose of a matrix view.
-
-    An element type with no conjugate of its own is its own conjugate, so this
-    is the plain transpose. It exists so that an algorithm written in terms of
-    `conj_transpose` stays correct over a real element type and reads the same
-    in both places.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the input view.
-
-    Args:
-        view: The matrix or view to transpose.
-
-    Returns:
-        A new C-contiguous matrix with the rows and columns exchanged.
-    """
-    return transpose(view)
-
-
-def conj_transpose[
-    T: Conjugable, origin: Origin, //
-](view: MatrixView[T, origin]) raises Never -> Matrix[T] where conforms_to(
-    T, Conjugable
-):
+](view: MatrixView[T, origin]) raises Never -> Matrix[T]:
     """Returns the conjugate transpose of a matrix view.
 
     Element `[i, j]` of the result is the conjugate of element `[j, i]` of the
-    input. Both steps happen in the one traversal, so this costs no more than
-    a transpose.
+    input. A type without a conjugate of its own is its own conjugate, and
+    gives the plain transpose.
 
     Parameters:
         T: The type of the matrix elements.
@@ -136,7 +98,10 @@ def conj_transpose[
     var data = List[T](capacity=nrows * ncols)
     for i in range(nrows):
         for j in range(ncols):
-            data.append(view[j, i].conj())
+            comptime if conforms_to(T, Conjugable):
+                data.append(view[j, i].conj())
+            else:
+                data.append(view[j, i].copy())
     return Matrix[T](
         buffer=data^,
         nrows=nrows,

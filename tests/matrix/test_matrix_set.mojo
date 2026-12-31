@@ -5,7 +5,6 @@ extent of a view built from a backwards or empty slice.
 
 import std.testing as testing
 import linamo as la
-from linamo.routines.mutation import fill, view_mut
 
 
 # ===----------------------------------------------------------------------===#
@@ -86,7 +85,7 @@ def test_set_region_from_mutable_view() raises:
     """A writable view may be read from as a source."""
     var m = la.zeros[Float64](2, 2)
     var src = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    m.set(Slice(0, 2), Slice(0, 2), view_mut(src, Slice(0, 2), Slice(0, 2)))
+    m.set(Slice(0, 2), Slice(0, 2), src.view_mut(Slice(0, 2), Slice(0, 2)))
     testing.assert_equal(m[1, 0], 3.0)
 
 
@@ -186,11 +185,8 @@ def test_view_mut_method_matches_free_function() raises:
 def test_view_mut_method_composes_with_mutation_routines() raises:
     """A view from the method satisfies the `Origin[mut=True]` routines."""
     var m = la.matrix[Float64]([[0.0, 0.0], [0.0, 0.0]])
-    fill(
-        m.view_mut(Slice(0, 2), Slice(0, 2)),
-        Slice(0, 1),
-        Slice(0, 2),
-        Float64(7.0),
+    m.view_mut(Slice(0, 2), Slice(0, 2)).set(
+        Slice(0, 1), Slice(0, 2), Float64(7.0)
     )
     testing.assert_equal(m[0, 0], 7.0)
     testing.assert_equal(m[0, 1], 7.0)

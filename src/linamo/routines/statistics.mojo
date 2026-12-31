@@ -25,7 +25,6 @@ from linamo.routines.functional import (
     fold,
 )
 from linamo.traits.conjugable import Conjugable
-from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 
@@ -122,6 +121,21 @@ def sum[
         function="sum(m, axis)",
         message="Axis must be 0 or 1.",
     )
+
+
+def sum[
+    T: Numeric, origin: Origin[mut=False], //
+](m: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
+    """Sums an exact or complex matrix along one axis."""
+    _check_axis("sum(m, axis)", axis)
+    var out = List[T]()
+    for lane in range(_lane_count(m.nrows(), m.ncols(), axis)):
+        var total = T.zero()
+        for k in range(_lane_len(m.nrows(), m.ncols(), axis)):
+            var p = _coords(m.ncols(), axis, lane, k)
+            total = total + m[p[0], p[1]]
+        out.append(total^)
+    return _lanes_to_matrix(out^, axis)
 
 
 # ===----------------------------------------------------------------------===#
@@ -222,10 +236,8 @@ def cumsum[
 #
 # Complex elements change one thing, and it is the same thing everywhere: the
 # squared deviation is `(x - mu) * conj(x - mu)`, a real number, not
-# `(x - mu)^2`, which is complex and can cancel. Generic code cannot ask whether
-# `T` conjugates --- Mojo wants a `where` clause proven at the call site --- so,
-# as with the pivot ranking in `linalg.mojo`, the product is a parameter of one
-# shared core: `_mul_plain` for a real element, `_mul_conj` for a complex one.
+# `(x - mu)^2`, which is complex and can cancel. `_mul_conj` is the one place
+# that asks whether the element conjugates.
 
 comptime _ALL = -1
 """The `axis` value the lane kernels read as "the whole matrix"."""
@@ -321,12 +333,12 @@ def _from_count[T: Numeric](n: Int) raises -> T:
     return result^
 
 
-def _mul_plain[T: Numeric](a: T, b: T) raises -> T:
-    return a * b
-
-
-def _mul_conj[d: DType](a: Complex[d], b: Complex[d]) raises -> Complex[d]:
-    return a * b.conj()
+def _mul_conj[T: Numeric](a: T, b: T) raises -> T:
+    """Returns `a * conj(b)`, which is `a * b` for a real element."""
+    comptime if conforms_to(T, Conjugable):
+        return a * b.conj()
+    else:
+        return a * b
 
 
 # --- Lane kernels: floating-point scalars ------------------------------------
@@ -387,7 +399,6 @@ def _variance_lane[
     T: Numeric,
     origin: Origin[mut=False],
     //,
-    mul_conj: def(T, T) raises thin -> T,
 ](m: MatrixView[T, origin], axis: Int, lane: Int, ddof: Int) raises -> T:
     var n = _lane_len(m.nrows(), m.ncols(), axis)
     _check_dof("variance()", n, ddof)
@@ -396,7 +407,7 @@ def _variance_lane[
     for k in range(n):
         var ij = _coords(m.ncols(), axis, lane, k)
         var dev = m[ij[0], ij[1]] - mu
-        acc = acc + mul_conj(dev, dev)
+        acc = acc + _mul_conj(dev, dev)
     return acc / _from_count[T](n - ddof)
 
 
@@ -404,13 +415,12 @@ def _variance_axis[
     T: Numeric,
     origin: Origin[mut=False],
     //,
-    mul_conj: def(T, T) raises thin -> T,
 ](m: MatrixView[T, origin], axis: Int, ddof: Int) raises -> Matrix[T]:
     _check_axis("variance(m, axis)", axis)
     var lanes = _lane_count(m.nrows(), m.ncols(), axis)
     var data = List[T](capacity=lanes)
     for lane in range(lanes):
-        data.append(_variance_lane[mul_conj=mul_conj](m, axis, lane, ddof))
+        data.append(_variance_lane(m, axis, lane, ddof))
     return _lanes_to_matrix(data^, axis)
 
 
@@ -418,15 +428,12 @@ def _std_axis[
     T: Numeric & Rootable,
     origin: Origin[mut=False],
     //,
-    mul_conj: def(T, T) raises thin -> T,
 ](m: MatrixView[T, origin], axis: Int, ddof: Int) raises -> Matrix[T]:
     _check_axis("stddev(m, axis)", axis)
     var lanes = _lane_count(m.nrows(), m.ncols(), axis)
     var data = List[T](capacity=lanes)
     for lane in range(lanes):
-        data.append(
-            _variance_lane[mul_conj=mul_conj](m, axis, lane, ddof).sqrt()
-        )
+        data.append(_variance_lane(m, axis, lane, ddof).sqrt())
     return _lanes_to_matrix(data^, axis)
 
 
@@ -606,9 +613,7 @@ def variance[
 
 def variance[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T where not conforms_to(
-    T, Conjugable
-):
+](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
     """Returns the variance of every element.
 
     Parameters:
@@ -626,14 +631,12 @@ def variance[
         ValueError: If `n - ddof` is not positive.
     """
     _check_divides[T]()
-    return _variance_lane[mul_conj=_mul_plain[T]](m, _ALL, 0, ddof)
+    return _variance_lane(m, _ALL, 0, ddof)
 
 
 def variance[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[
-    T
-] where not conforms_to(T, Conjugable):
+](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
     """Returns the variance along one axis.
 
     Parameters:
@@ -653,58 +656,7 @@ def variance[
             positive.
     """
     _check_divides[T]()
-    return _variance_axis[mul_conj=_mul_plain[T]](m, axis, ddof)
-
-
-def variance[
-    d: DType, origin: Origin[mut=False], //
-](m: MatrixView[Complex[d], origin], *, ddof: Int = 0) raises -> Complex[d]:
-    """Returns the variance of every element: `sum(|x - mean|^2) / (n - ddof)`.
-
-    The result is real, returned as a complex number with a zero imaginary
-    part.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The matrix or view to reduce.
-        ddof: Delta degrees of freedom, subtracted from the element count.
-
-    Returns:
-        The variance of all elements.
-
-    Raises:
-        ValueError: If `n - ddof` is not positive.
-    """
-    return _variance_lane[mul_conj=_mul_conj[d]](m, _ALL, 0, ddof)
-
-
-def variance[
-    d: DType, origin: Origin[mut=False], //
-](
-    m: MatrixView[Complex[d], origin], axis: Int, *, ddof: Int = 0
-) raises -> Matrix[Complex[d]]:
-    """Returns the variance along one axis, each real-valued.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
-        ddof: Delta degrees of freedom, subtracted from the lane length.
-
-    Returns:
-        A new matrix holding one variance per lane.
-
-    Raises:
-        ValueError: If `axis` is neither 0 nor 1, or `n - ddof` is not
-            positive.
-    """
-    return _variance_axis[mul_conj=_mul_conj[d]](m, axis, ddof)
+    return _variance_axis(m, axis, ddof)
 
 
 # --- stddev -------------------------------------------------------------------
@@ -771,9 +723,7 @@ def stddev[
 
 def stddev[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T where not conforms_to(
-    T, Conjugable
-):
+](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
     """Returns the standard deviation of every element.
 
     Parameters:
@@ -791,14 +741,12 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_divides[T]()
-    return _variance_lane[mul_conj=_mul_plain[T]](m, _ALL, 0, ddof).sqrt()
+    return _variance_lane(m, _ALL, 0, ddof).sqrt()
 
 
 def stddev[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[
-    T
-] where not conforms_to(T, Conjugable):
+](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
     """Returns the standard deviation along one axis.
 
     Parameters:
@@ -818,57 +766,7 @@ def stddev[
             positive.
     """
     _check_divides[T]()
-    return _std_axis[mul_conj=_mul_plain[T]](m, axis, ddof)
-
-
-def stddev[
-    d: DType, origin: Origin[mut=False], //
-](m: MatrixView[Complex[d], origin], *, ddof: Int = 0) raises -> Complex[d]:
-    """Returns the standard deviation of every element, `sqrt(variance)`.
-
-    Real-valued, returned as a complex number with a zero imaginary part.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The matrix or view to reduce.
-        ddof: Delta degrees of freedom, as in `variance`.
-
-    Returns:
-        The standard deviation of all elements.
-
-    Raises:
-        ValueError: If `n - ddof` is not positive.
-    """
-    return _variance_lane[mul_conj=_mul_conj[d]](m, _ALL, 0, ddof).sqrt()
-
-
-def stddev[
-    d: DType, origin: Origin[mut=False], //
-](
-    m: MatrixView[Complex[d], origin], axis: Int, *, ddof: Int = 0
-) raises -> Matrix[Complex[d]]:
-    """Returns the standard deviation along one axis, each real-valued.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
-        ddof: Delta degrees of freedom, as in `variance`.
-
-    Returns:
-        A new matrix holding one standard deviation per lane.
-
-    Raises:
-        ValueError: If `axis` is neither 0 nor 1, or `n - ddof` is not
-            positive.
-    """
-    return _std_axis[mul_conj=_mul_conj[d]](m, axis, ddof)
+    return _std_axis(m, axis, ddof)
 
 
 # ===----------------------------------------------------------------------===#
@@ -905,7 +803,6 @@ def _cov_core[
     T: Numeric,
     origin: Origin[mut=False],
     //,
-    mul_conj: def(T, T) raises thin -> T,
 ](m: MatrixView[T, origin], rowvar: Bool, ddof: Int) raises -> Matrix[T]:
     var axis = 1 if rowvar else 0
     var p = _lane_count(m.nrows(), m.ncols(), axis)
@@ -918,7 +815,7 @@ def _cov_core[
         for j in range(p):
             var acc = T.zero()
             for k in range(n):
-                acc = acc + mul_conj(c[i * n + k], c[j * n + k])
+                acc = acc + _mul_conj(c[i * n + k], c[j * n + k])
             data.append(acc / denom)
     return Matrix[T](buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1)
 
@@ -927,9 +824,8 @@ def _corrcoef_core[
     T: Numeric & Rootable,
     origin: Origin[mut=False],
     //,
-    mul_conj: def(T, T) raises thin -> T,
 ](m: MatrixView[T, origin], rowvar: Bool) raises -> Matrix[T]:
-    var c = _cov_core[mul_conj=mul_conj](m, rowvar, 1)
+    var c = _cov_core(m, rowvar, 1)
     var p = c.nrows()
     var sd = List[T](capacity=p)
     for i in range(p):
@@ -998,7 +894,7 @@ def cov[
     T: Numeric, origin: Origin[mut=False], //
 ](
     m: MatrixView[T, origin], rowvar: Bool = False, *, ddof: Int = 1
-) raises -> Matrix[T] where not conforms_to(T, Conjugable):
+) raises -> Matrix[T]:
     """Returns the covariance matrix of the variables in `m`.
 
     Parameters:
@@ -1018,33 +914,7 @@ def cov[
             positive.
     """
     _check_divides[T]()
-    return _cov_core[mul_conj=_mul_plain[T]](m, rowvar, ddof)
-
-
-def cov[
-    d: DType, origin: Origin[mut=False], //
-](
-    m: MatrixView[Complex[d], origin], rowvar: Bool = False, *, ddof: Int = 1
-) raises -> Matrix[Complex[d]]:
-    """Returns the covariance matrix of complex variables, which is Hermitian.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The data, one variable per column unless `rowvar` is set.
-        rowvar: If True, each row is a variable instead.
-        ddof: Delta degrees of freedom; 1 by default.
-
-    Returns:
-        A new `p x p` Hermitian matrix, `p` the number of variables.
-
-    Raises:
-        ValueError: If the number of observations minus `ddof` is not
-            positive.
-    """
-    return _cov_core[mul_conj=_mul_conj[d]](m, rowvar, ddof)
+    return _cov_core(m, rowvar, ddof)
 
 
 # TODO: consider adding Spearman correlation matrix
@@ -1094,9 +964,7 @@ def corrcoef[
 
 def corrcoef[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], rowvar: Bool = False) raises -> Matrix[
-    T
-] where not conforms_to(T, Conjugable):
+](m: MatrixView[T, origin], rowvar: Bool = False) raises -> Matrix[T]:
     """Returns the Pearson correlation matrix of the variables in `m`.
 
     Parameters:
@@ -1115,28 +983,4 @@ def corrcoef[
         ZeroDivisionError: If a variable has zero variance.
     """
     _check_divides[T]()
-    return _corrcoef_core[mul_conj=_mul_plain[T]](m, rowvar)
-
-
-def corrcoef[
-    d: DType, origin: Origin[mut=False], //
-](m: MatrixView[Complex[d], origin], rowvar: Bool = False) raises -> Matrix[
-    Complex[d]
-]:
-    """Returns the correlation matrix of complex variables, which is Hermitian.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        m: The data, one variable per column unless `rowvar` is set.
-        rowvar: If True, each row is a variable instead.
-
-    Returns:
-        A new `p x p` Hermitian matrix with ones on the diagonal.
-
-    Raises:
-        ValueError: If there are fewer than two observations.
-    """
-    return _corrcoef_core[mul_conj=_mul_conj[d]](m, rowvar)
+    return _corrcoef_core(m, rowvar)

@@ -9,7 +9,7 @@ import std.testing as testing
 from linamo.routines.math import add, sub, mul, div, matmul
 from linamo.routines.math import _matmul_view_simd
 from linamo.routines.math import _matmul_accelerate, _uses_accelerate
-from linamo.routines.math import scalar_add, scalar_sub, scalar_mul, scalar_div
+from linamo.routines.math import add, sub, mul, div
 from linamo.routines.manipulation import broadcast_to, contiguous
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
@@ -449,61 +449,61 @@ def test_matmul_accelerate_is_taken() raises:
 
 
 def test_scalar_add_random() raises:
-    """Tests scalar_add(A, s) == A + s via numpy."""
+    """Tests add(A, s) == A + s via numpy."""
     var np = Python.import_module("numpy")
     var a_np = np.random.rand(5, 7)
     var s = Float64(py=np.random.rand())
     var a = from_numpy(a_np)
     var expected = from_numpy(a_np + s)
     assert_matrices_close(
-        scalar_add(a, s),
+        add(a, s),
         expected,
-        msg="scalar_add",
+        msg="add",
         atol=1e-12,
     )
 
 
 def test_scalar_sub_random() raises:
-    """Tests scalar_sub(A, s) == A - s via numpy."""
+    """Tests sub(A, s) == A - s via numpy."""
     var np = Python.import_module("numpy")
     var a_np = np.random.rand(6, 4)
     var s = Float64(py=np.random.rand())
     var a = from_numpy(a_np)
     var expected = from_numpy(a_np - s)
     assert_matrices_close(
-        scalar_sub(a, s),
+        sub(a, s),
         expected,
-        msg="scalar_sub",
+        msg="sub",
         atol=1e-12,
     )
 
 
 def test_scalar_mul_random() raises:
-    """Tests scalar_mul(A, s) == A * s via numpy."""
+    """Tests mul(A, s) == A * s via numpy."""
     var np = Python.import_module("numpy")
     var a_np = np.random.rand(8, 3)
     var s = Float64(py=np.random.rand()) * 10.0
     var a = from_numpy(a_np)
     var expected = from_numpy(a_np * s)
     assert_matrices_close(
-        scalar_mul(a, s),
+        mul(a, s),
         expected,
-        msg="scalar_mul",
+        msg="mul",
         atol=1e-12,
     )
 
 
 def test_scalar_div_random() raises:
-    """Tests scalar_div(A, s) == A / s via numpy."""
+    """Tests div(A, s) == A / s via numpy."""
     var np = Python.import_module("numpy")
     var a_np = np.random.rand(4, 9)
     var s = Float64(py=np.random.rand()) + 0.5  # avoid near-zero
     var a = from_numpy(a_np)
     var expected = from_numpy(a_np / s)
     assert_matrices_close(
-        scalar_div(a, s),
+        div(a, s),
         expected,
-        msg="scalar_div",
+        msg="div",
         atol=1e-12,
     )
 

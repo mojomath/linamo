@@ -344,7 +344,7 @@ def iteration() raises:
         print("  ", row.__str__())
 
     # Rows yielded by iteration are read-only whatever the receiver was; use
-    # `rows_mut` from `linamo.routines.mutation` to walk a matrix writably.
+    # `rows_mut()` to walk a matrix writably.
     # `matrix_view.mojo` shows that.
 
 

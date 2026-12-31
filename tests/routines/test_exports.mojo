@@ -38,8 +38,8 @@ def test_scalar_closeness_forms_are_exported() raises:
     """Test that the closeness forms taking a single value resolve."""
     var zeros = la.zeros[Float64](2, 2)
 
-    testing.assert_true(la.scalar_allclose(zeros, 0.0))
-    testing.assert_true(la.all(la.scalar_isclose(zeros, 0.0)))
+    testing.assert_true(la.allclose(zeros, 0.0))
+    testing.assert_true(la.all(la.isclose(zeros, 0.0)))
 
 
 # ===----------------------------------------------------------------------===#
@@ -70,9 +70,9 @@ def test_scalar_logical_forms_are_exported() raises:
     """Test that the connectives taking a single value resolve."""
     var t = la.matrix[Float64]([[1.0, 0.0]])
 
-    testing.assert_true(la.scalar_logical_and(t, 1.0)[0, 0])
-    testing.assert_true(la.scalar_logical_or(t, 0.0)[0, 0])
-    testing.assert_true(la.scalar_logical_xor(t, 1.0)[0, 1])
+    testing.assert_true(la.logical_and(t, 1.0)[0, 0])
+    testing.assert_true(la.logical_or(t, 0.0)[0, 0])
+    testing.assert_true(la.logical_xor(t, 1.0)[0, 1])
 
 
 # ===----------------------------------------------------------------------===#

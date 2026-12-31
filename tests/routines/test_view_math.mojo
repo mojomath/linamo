@@ -6,7 +6,7 @@ and view-based scalar operations.
 import std.testing as testing
 import linamo as la
 from linamo.routines.math import add, sub, mul, div
-from linamo.routines.math import scalar_add, scalar_sub, scalar_mul, scalar_div
+from linamo.routines.math import add, sub, mul, div
 
 
 # ===----------------------------------------------------------------------===#
@@ -162,12 +162,12 @@ def test_add_strided_views() raises:
 
 
 def test_scalar_add_view() raises:
-    """Test scalar_add on a MatrixView."""
+    """Test add on a MatrixView."""
     var big = la.matrix[Float64](
         [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
     )
     var v = big[0:2, 0:2]  # [[1, 2], [4, 5]]
-    var c = scalar_add(v, 100.0)
+    var c = add(v, 100.0)
     testing.assert_equal(c[0, 0], 101.0)
     testing.assert_equal(c[0, 1], 102.0)
     testing.assert_equal(c[1, 0], 104.0)
@@ -175,12 +175,12 @@ def test_scalar_add_view() raises:
 
 
 def test_scalar_mul_view() raises:
-    """Test scalar_mul on a MatrixView."""
+    """Test mul on a MatrixView."""
     var big = la.matrix[Float64](
         [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
     )
     var v = big[0:2, 0:2]
-    var c = scalar_mul(v, 10.0)
+    var c = mul(v, 10.0)
     testing.assert_equal(c[0, 0], 10.0)
     testing.assert_equal(c[0, 1], 20.0)
     testing.assert_equal(c[1, 0], 40.0)
@@ -188,19 +188,19 @@ def test_scalar_mul_view() raises:
 
 
 def test_scalar_sub_view() raises:
-    """Test scalar_sub on a MatrixView."""
+    """Test sub on a MatrixView."""
     var big = la.matrix[Float64]([[10.0, 20.0], [30.0, 40.0]])
     var v = big[0:2, 0:2]
-    var c = scalar_sub(v, 5.0)
+    var c = sub(v, 5.0)
     testing.assert_equal(c[0, 0], 5.0)
     testing.assert_equal(c[1, 1], 35.0)
 
 
 def test_scalar_div_view() raises:
-    """Test scalar_div on a MatrixView."""
+    """Test div on a MatrixView."""
     var big = la.matrix[Float64]([[10.0, 20.0], [30.0, 40.0]])
     var v = big[0:2, 0:2]
-    var c = scalar_div(v, 10.0)
+    var c = div(v, 10.0)
     testing.assert_equal(c[0, 0], 1.0)
     testing.assert_equal(c[1, 1], 4.0)
 

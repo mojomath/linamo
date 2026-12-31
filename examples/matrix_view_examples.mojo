@@ -12,8 +12,7 @@ cannot write through, no matter how `m` was bound. That is deliberate - a
 mutable view is an exclusive borrow, and Mojo will not pass two of them into
 one call, so if slicing inherited mutability then `a[0:1, :] - a[1:2, :]`
 would not compile. Writing is the rarer case, so it gets the explicit
-spelling: `view_mut`, `fill`, `assign` and friends from
-`linamo.routines.mutation`.
+spelling: `view_mut`, `rows_mut` and `cols_mut`.
 
 Run with:
 
@@ -23,14 +22,6 @@ pixi run mojo run -I src examples/matrix_view.mojo
 """
 
 import linamo as la
-from linamo.routines.mutation import (
-    assign,
-    cols_mut,
-    fill,
-    rows_mut,
-    store,
-    view_mut,
-)
 
 
 def main() raises:
@@ -286,15 +277,15 @@ def read_only_by_default() raises:
     print("m.view().mut    :", m.view().mut)
 
     # The explicit path gives True.
-    var w = view_mut(m, Slice(0, 2), Slice(0, 2))
-    print("view_mut(m, ...).mut :", w.mut)
+    var w = m.view_mut(Slice(0, 2), Slice(0, 2))
+    print("m.view_mut(...).mut :", w.mut)
 
     # And a slice *of* a mutable view is read-only again, for the same reason:
     # you should not be able to reach a second mutable window by accident.
-    print("view_mut(m, ...)[0:1, 0:1].mut :", w[0:1, 0:1].mut)
+    print("m.view_mut(...)[0:1, 0:1].mut :", w[0:1, 0:1].mut)
     print(
-        "view_mut(w, ...).mut - the explicit path again:",
-        view_mut(w, Slice(0, 1), Slice(0, 1)).mut,
+        "w.view_mut(...).mut - the explicit path again:",
+        w.view_mut(Slice(0, 1), Slice(0, 1)).mut,
     )
 
     # This is the expression the rule exists to protect. Two read-only views
@@ -315,31 +306,31 @@ def writing_through_a_view() raises:
     print("A 5x6 matrix of zeros:\n", m)
 
     # A mutable view writes straight into the parent's storage.
-    var w = view_mut(m, Slice(1, 4), Slice(1, 5))
+    var w = m.view_mut(Slice(1, 4), Slice(1, 5))
     w[0, 0] = 1
     w[1, 1] = 2
     w[2, 2] = 3
     print(
-        "After writing to w[0,0], w[1,1], w[2,2] of view_mut(m, 1:4, 1:5):\n", m
+        "After writing to w[0,0], w[1,1], w[2,2] of m.view_mut(1:4, 1:5):\n", m
     )
 
     # `store` is the SIMD write, the counterpart of `load`.
-    store[width=4](w, 0, 0, SIMD[DType.int64, 4](7, 7, 7, 7))
-    print("After store(w, 0, 0, [7, 7, 7, 7]):\n", m)
+    w.store[4](0, 0, SIMD[DType.int64, 4](7, 7, 7, 7))
+    print("After w.store[4](0, 0, [7, 7, 7, 7]):\n", m)
 
     # A `view_mut` of a `view_mut` keeps write access, and its coordinates are
     # the parent view's.
-    var inner = view_mut(w, Slice(1, 3), Slice(0, 2))
+    var inner = w.view_mut(Slice(1, 3), Slice(0, 2))
     inner[0, 0] = -1
     inner[1, 1] = -2
-    print("After writing through view_mut(w, 1:3, 0:2):\n", m)
+    print("After writing through w.view_mut(1:3, 0:2):\n", m)
 
     # Strided windows are writable in exactly the same way.
-    var checker = view_mut(m, Slice(0, 5, 2), Slice(0, 6, 2))
+    var checker = m.view_mut(Slice(0, 5, 2), Slice(0, 6, 2))
     for i in range(checker.nrows()):
         for j in range(checker.ncols()):
             checker[i, j] = 5
-    print("After filling view_mut(m, 0:5:2, 0:6:2) with 5:\n", m)
+    print("After filling m.view_mut(0:5:2, 0:6:2) with 5:\n", m)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -358,32 +349,32 @@ def setitem_regions() raises:
 
     # Dropping the slices writes the whole view. This form cannot fail, so
     # unlike the region form it is not declared `raises`.
-    fill(w, -1)
-    print("fill(w, -1) - the whole view:\n", m)
+    w.set(-1)
+    print("w.set(-1) - the whole view:\n", m)
 
-    fill(w, Slice(0, 3), Slice(0, 3), 1)
-    print("fill(w, 0:3, 0:3, 1):\n", m)
+    w.set(Slice(0, 3), Slice(0, 3), 1)
+    print("w.set(0:3, 0:3, 1):\n", m)
 
-    fill(w, Slice(3, 6), Slice(3, 6), 2)
-    print("fill(w, 3:6, 3:6, 2):\n", m)
+    w.set(Slice(3, 6), Slice(3, 6), 2)
+    print("w.set(3:6, 3:6, 2):\n", m)
 
     # `assign` copies a whole block in. The shapes must match exactly - there
     # is no broadcasting.
     var block = la.matrix[Int64]([[8, 9], [9, 8]])
-    assign(w, Slice(0, 2), Slice(4, 6), block)
-    print("assign(w, 0:2, 4:6, [[8, 9], [9, 8]]):\n", m)
+    w.set(Slice(0, 2), Slice(4, 6), block)
+    print("w.set(0:2, 4:6, [[8, 9], [9, 8]]):\n", m)
 
     # The source may itself be a view. Copying a block of `m` into another
     # part of `m` has to go through an owning snapshot, though: `w` already
     # holds `m` mutably, and Mojo will not let one call borrow `m` mutably and
-    # immutably at once, so `assign(w, ..., m[0:2, 4:6])` is a compile error.
+    # immutably at once, so `w.set(..., m[0:2, 4:6])` is a compile error.
     var snapshot = m[0:2, 4:6].to_matrix()
-    assign(w, Slice(4, 6), Slice(0, 2), snapshot)
-    print("assign(w, 4:6, 0:2, a snapshot of m[0:2, 4:6]):\n", m)
+    w.set(Slice(4, 6), Slice(0, 2), snapshot)
+    print("w.set(4:6, 0:2, a snapshot of m[0:2, 4:6]):\n", m)
 
     # A mismatch raises rather than truncating.
     try:
-        assign(w, Slice(0, 2), Slice(0, 2), la.ones[Int64](3, 3))
+        w.set(Slice(0, 2), Slice(0, 2), la.ones[Int64](3, 3))
     except e:
         print("Assigning a 3x3 into a 2x2 region raises:")
         print(e)
@@ -408,7 +399,7 @@ def mutable_iteration() raises:
     # `m.rows()` is read-only. `rows_mut` is the writable walk, and it is what
     # an in-place row operation wants - Gaussian elimination, normalisation,
     # scaling a row by a pivot.
-    for row in rows_mut(m):
+    for row in m.rows_mut():
         var total = Float64(0)
         for j in range(row.ncols()):
             total += row[0, j]
@@ -419,7 +410,7 @@ def mutable_iteration() raises:
 
     # Columns too.
     var n = _grid[Int64](3, 4)
-    for col in cols_mut(n):
+    for col in n.cols_mut():
         for i in range(col.nrows()):
             col[i, 0] *= 2
     print("After doubling every column of a 3x4 grid:\n", n)
@@ -434,7 +425,7 @@ def demoting_with_as_imm() raises:
     _banner("AS_IMM")
 
     var m = _grid[Int64](4, 4)
-    var w = view_mut(m, Slice(0, 4), Slice(0, 4))
+    var w = m.view_mut(Slice(0, 4), Slice(0, 4))
     print("w.mut          :", w.mut)
     print("w.as_imm().mut :", w.as_imm().mut)
 

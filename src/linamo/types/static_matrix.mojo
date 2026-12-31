@@ -2,24 +2,12 @@
 This module defines the `StaticMatrix` type which is a statically sized 2D matrix.
 """
 
-from linamo.errors import IndexError, ValueError
 from linamo.utils.str import element_type_name
-from linamo.utils.formatting import (
-    ELISION,
-    elides,
-    gap_position,
-    plan_indices,
-    trim_fraction,
-    write_grid,
-    write_header,
-)
+from linamo.utils.formatting import write_header
 from linamo.utils.element import dtype_of
+from linamo.utils.indexing import indices_within_bounds
 from linamo.types.matrix import Matrix
-from linamo.types.matrix_view import MatrixView
 import linamo.routines.math
-from linamo.utils.indexing import (
-    indices_within_bounds,
-)
 
 
 def next_power_of_two(x: Int) -> Int:
@@ -72,8 +60,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     """A SIMD array representing the data of the matrix."""
 
     # [Mojo Miji]
-    # `Self.T` and `Scalar[Self.dtype]` are the same type --- that is what the
-    # `where` clause on the struct says --- but `dtype_of` is an opaque
+    # `Self.T` and `Scalar[Self.dtype]` are the same type, but `dtype_of` is an opaque
     # compile-time call, so the compiler will not equate them on its own. These
     # two are the only places that gap is bridged; everything else in the file,
     # and every caller outside it, works in whichever of the two names is
@@ -116,8 +103,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     # so none of this is state and nothing can assign to it. The accessors are
     # spelled as methods anyway, and named as on `Matrix` and `MatrixView`, so
     # that a single piece of read-only code reads a shape the same way whichever
-    # of the three it was handed --- which is what `traits/matrix_like.mojo`
-    # would need. Each is `@always_inline` over a compile-time constant, so the
+    # of the three it was handed. Each is `@always_inline` over a compile-time constant, so the
     # call costs nothing over naming the parameter directly.
 
     @always_inline
@@ -218,6 +204,10 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     def __getitem__(self, row: Int, col: Int) -> Self.ElementType:
         """Accesses an element of the matrix view using row and column indices.
         """
+        debug_assert[assert_mode="safe"](
+            indices_within_bounds(row, col, Self.num_rows, Self.num_cols),
+            "`StaticMatrix` index out of bounds",
+        )
         return self._flat(row * Self.ROW_STRIDE + col * Self.COL_STRIDE)
 
     # ===--------------------------------------------------------------------===#
@@ -252,49 +242,16 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
         for i in range(Self.num_rows):
             for j in range(Self.num_cols):
                 buffer.append(self[i, j])
-        return Matrix[Self.T](
-            buffer^, Self.num_rows, Self.num_cols, Self.num_cols, 1
-        )
+        return Matrix[Self.T](buffer^, Self.num_rows, Self.num_cols)
 
     # ===--------------------------------------------------------------------===#
     # String Representation and Writing
     # ===--------------------------------------------------------------------===#
 
-    def _write_grid[W: Writer, //](self, mut writer: W):
-        """Writes the bracketed grid of elements, without a header.
-
-        A row `plan_indices` leaves out is an empty list, which `write_grid`
-        prints as `ELISION`; a column it leaves out carries the mark in every
-        row, so it is measured and padded like any other column.
-        """
-        var elide = elides(Self.num_rows, Self.num_cols)
-        var rows = plan_indices(Self.num_rows, elide)
-        var cols = plan_indices(Self.num_cols, elide)
-        var cells = List[List[String]]()
-        for i in rows:
-            var row = List[String]()
-            if i >= 0:
-                for j in cols:
-                    if j >= 0:
-                        row.append(
-                            trim_fraction(
-                                String(
-                                    self._data[
-                                        i * Self.ROW_STRIDE
-                                        + j * Self.COL_STRIDE
-                                    ]
-                                )
-                            )
-                        )
-                    else:
-                        row.append(String(ELISION))
-            cells.append(row^)
-        write_grid(writer, cells, gap_position(cols))
-
     def __str__(self) -> String:
         """Returns the grid of elements, without the header line."""
         var text = String("")
-        self._write_grid(text)
+        self._as_simd().to_matrix().view()._write_grid(text)
         return text^
 
     def write_to[W: Writer, //](self, mut writer: W):
@@ -310,7 +267,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
             0,
         )
         writer.write("\n")
-        self._write_grid(writer)
+        self._as_simd().to_matrix().view()._write_grid(writer)
 
     # ===------------------------------------------------------------------ ===#
     # Basic math dunders

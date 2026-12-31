@@ -25,11 +25,11 @@ from linamo.routines.logic import (
     logical_not,
     logical_or,
     logical_xor,
-    scalar_allclose,
-    scalar_isclose,
-    scalar_logical_and,
-    scalar_logical_or,
-    scalar_logical_xor,
+    allclose,
+    isclose,
+    logical_and,
+    logical_or,
+    logical_xor,
 )
 
 
@@ -207,14 +207,14 @@ def test_allclose_shape_mismatch_raises() raises:
 
 
 # ===----------------------------------------------------------------------===#
-# scalar_isclose / scalar_allclose
+# isclose / allclose
 # ===----------------------------------------------------------------------===#
 
 
 def test_scalar_isclose() raises:
     """Test the mask of a matrix against a single reference value."""
     var m = la.matrix[Float64]([[2.0, 2.000000001], [2.5, -2.0]])
-    var mask = scalar_isclose(m, 2.0)
+    var mask = isclose(m, 2.0)
     testing.assert_true(mask[0, 0])
     testing.assert_true(mask[0, 1])
     testing.assert_false(mask[1, 0])
@@ -224,7 +224,7 @@ def test_scalar_isclose() raises:
 def test_scalar_isclose_at_zero() raises:
     """Test that atol carries the comparison against a zero reference."""
     var m = la.matrix[Float64]([[0.0, 1e-9, 1e-3]])
-    var mask = scalar_isclose(m, 0.0)
+    var mask = isclose(m, 0.0)
     testing.assert_true(mask[0, 0])
     testing.assert_true(mask[0, 1])
     testing.assert_false(mask[0, 2])
@@ -233,7 +233,7 @@ def test_scalar_isclose_at_zero() raises:
 def test_scalar_isclose_strided() raises:
     """Test the strided path of the scalar form."""
     var m = la.matrix[Float64]([[2.0, 9.0], [2.5, 9.0]])
-    var mask = scalar_isclose(m[:, 0:1], 2.0)
+    var mask = isclose(m[:, 0:1], 2.0)
     testing.assert_equal(mask.ncols(), 1)
     testing.assert_true(mask[0, 0])
     testing.assert_false(mask[1, 0])
@@ -243,8 +243,8 @@ def test_scalar_allclose() raises:
     """Test the reduced scalar form."""
     var uniform = la.matrix[Float64]([[3.0, 3.0], [3.0, 3.0]])
     var mixed = la.matrix[Float64]([[3.0, 3.0], [3.0, 3.5]])
-    testing.assert_true(scalar_allclose(uniform, 3.0))
-    testing.assert_false(scalar_allclose(mixed, 3.0))
+    testing.assert_true(allclose(uniform, 3.0))
+    testing.assert_false(allclose(mixed, 3.0))
 
 
 # ===----------------------------------------------------------------------===#
@@ -351,15 +351,15 @@ def test_logical_shape_mismatch_raises() raises:
 def test_scalar_logical_forms() raises:
     """Test the connectives against a single value."""
     var m = la.matrix[Float64]([[1.0, 0.0]])
-    var conj = scalar_logical_and(m, 1.0)
+    var conj = logical_and(m, 1.0)
     testing.assert_true(conj[0, 0])
     testing.assert_false(conj[0, 1])
 
-    var disj = scalar_logical_or(m, 0.0)
+    var disj = logical_or(m, 0.0)
     testing.assert_true(disj[0, 0])
     testing.assert_false(disj[0, 1])
 
-    var excl = scalar_logical_xor(m, 1.0)
+    var excl = logical_xor(m, 1.0)
     testing.assert_false(excl[0, 0])
     testing.assert_true(excl[0, 1])
 

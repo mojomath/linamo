@@ -36,6 +36,16 @@ def seed(value: Int):
     _seed_rng(value)
 
 
+def _check_shape(nrows: Int, ncols: Int, function: String) raises:
+    if nrows < 0 or ncols < 0:
+        raise ValueError(
+            function=function,
+            message=String(
+                "A shape cannot be negative, got ", nrows, "x", ncols, "."
+            ),
+        )
+
+
 # `low` and `high` have dtypes of their own, separate from the element's.
 # Were they typed `Scalar[dtype]`, a literal such as `1.0` would fix `dtype` to
 # float64, and `rand[Float32](2, 2, 1.0, 2.0)` would fail the `where` clause.
@@ -81,7 +91,8 @@ def rand[
         A new C-contiguous `nrows x ncols` matrix of random values.
 
     Raises:
-        ValueError: If `low` is greater than `high`, or if the element type
+        ValueError: If the shape is negative, if `low` is greater than `high`,
+            or if the element type
             is an integer and a bound is not a whole number it can hold.
     """
     comptime fn_name = "rand(nrows, ncols, low, high)"
@@ -95,9 +106,7 @@ def rand[
             ),
         )
 
-    debug_assert[assert_mode="safe"](
-        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
-    )
+    _check_shape(nrows, ncols, fn_name)
     var size = nrows * ncols
     var data = List[Scalar[dtype]](unsafe_uninit_length=size)
     comptime if dtype.is_floating_point():
@@ -130,13 +139,7 @@ def rand[
         # closed interval this routine documents.
         for k in range(size):
             data[k] = Scalar[dtype](random_si64(Int64(lo), Int64(hi)))
-    return Matrix[Scalar[dtype]](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](data^, nrows, ncols)
 
 
 # As in `rand`, `mean` and `stddev` have dtypes of their own and the body
@@ -181,7 +184,7 @@ def randn[
         A new C-contiguous `nrows x ncols` matrix of random values.
 
     Raises:
-        ValueError: If `stddev` is negative.
+        ValueError: If the shape or `stddev` is negative.
     """
     comptime assert dtype.is_floating_point(), (
         "`randn` needs a floating-point element type: a normal draw is not an"
@@ -197,17 +200,9 @@ def randn[
             message=String("`stddev` must not be negative, got ", stddev_),
         )
 
-    debug_assert[assert_mode="safe"](
-        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
-    )
+    _check_shape(nrows, ncols, fn_name)
     var size = nrows * ncols
     var data = List[Scalar[dtype]](unsafe_uninit_length=size)
     for k in range(size):
         data[k] = Scalar[dtype](randn_float64(mean_, stddev_))
-    return Matrix[Scalar[dtype]](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](data^, nrows, ncols)

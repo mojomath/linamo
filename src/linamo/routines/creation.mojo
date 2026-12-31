@@ -10,7 +10,6 @@ from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 from linamo.types.static_matrix import StaticMatrix
-from linamo.utils.indexing import get_offset
 
 # ===---------------------------------------------------------------------- ===#
 # Matrix creation routines
@@ -169,8 +168,10 @@ def smatrix[
 
     if len(list) != nrows:
         raise ValueError(
-            function="matrix()",
-            message="Number of rows in list does not match nrows.",
+            function="smatrix()",
+            message=String(
+                "Expected ", nrows, " rows, but the list has ", len(list), "."
+            ),
         )
     var result = StaticMatrix[
         Scalar[dtype], nrows, ncols
@@ -178,8 +179,16 @@ def smatrix[
     for row_index in range(len(list)):
         if len(list[row_index]) != ncols:
             raise ValueError(
-                function="matrix()",
-                message="All rows must have the same length as ncols.",
+                function="smatrix()",
+                message=String(
+                    "Expected ",
+                    ncols,
+                    " elements in every row, but row ",
+                    row_index,
+                    " has ",
+                    len(list[row_index]),
+                    ".",
+                ),
             )
         for col_index in range(ncols):
             result._set_flat(
@@ -212,8 +221,18 @@ def smatrix[
     """
     if len(flat_list) != nrows * ncols:
         raise ValueError(
-            function="matrix()",
-            message="Number of rows in list does not match nrows.",
+            function="smatrix()",
+            message=String(
+                "Expected ",
+                nrows * ncols,
+                " elements for a ",
+                nrows,
+                "x",
+                ncols,
+                " matrix, but the list has ",
+                len(flat_list),
+                ".",
+            ),
         )
     var result = StaticMatrix[
         Scalar[dtype], nrows, ncols
@@ -260,11 +279,7 @@ def zeros[
         A new matrix of shape (nrows, ncols) filled with zeros.
     """
     return Matrix[Scalar[dtype]](
-        buffer=List[Scalar[dtype]](length=nrows * ncols, fill=0),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
+        List[Scalar[dtype]](length=nrows * ncols, fill=0), nrows, ncols
     )
 
 
@@ -281,13 +296,7 @@ def zeros[T: Numeric](nrows: Int, ncols: Int) -> Matrix[T]:
     Returns:
         A new matrix of shape (nrows, ncols) filled with zeros.
     """
-    return Matrix[T](
-        buffer=List[T](length=nrows * ncols, fill=T.zero()),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+    return Matrix[T](List[T](length=nrows * ncols, fill=T.zero()), nrows, ncols)
 
 
 def ones[
@@ -307,11 +316,7 @@ def ones[
         A new matrix of shape (nrows, ncols) filled with ones.
     """
     return Matrix[Scalar[dtype]](
-        buffer=List[Scalar[dtype]](length=nrows * ncols, fill=1),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
+        List[Scalar[dtype]](length=nrows * ncols, fill=1), nrows, ncols
     )
 
 
@@ -328,13 +333,7 @@ def ones[T: Numeric](nrows: Int, ncols: Int) -> Matrix[T]:
     Returns:
         A new matrix of shape (nrows, ncols) filled with ones.
     """
-    return Matrix[T](
-        buffer=List[T](length=nrows * ncols, fill=T.one()),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+    return Matrix[T](List[T](length=nrows * ncols, fill=T.one()), nrows, ncols)
 
 
 def full[
@@ -354,11 +353,7 @@ def full[
         A new matrix of shape (nrows, ncols) filled with fill_value.
     """
     return Matrix[T](
-        buffer=List[T](length=nrows * ncols, fill=fill_value),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
+        List[T](length=nrows * ncols, fill=fill_value), nrows, ncols
     )
 
 
@@ -380,13 +375,7 @@ def eye[
     var data = List[Scalar[dtype]](length=n * n, fill=0)
     for i in range(n):
         data[i * n + i] = 1
-    return Matrix[Scalar[dtype]](
-        buffer=data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](data^, n, n)
 
 
 def eye[T: Numeric](n: Int) -> Matrix[T]:
@@ -404,13 +393,7 @@ def eye[T: Numeric](n: Int) -> Matrix[T]:
     var data = List[T](length=n * n, fill=T.zero())
     for i in range(n):
         data[i * n + i] = T.one()
-    return Matrix[T](
-        buffer=data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
+    return Matrix[T](data^, n, n)
 
 
 def identity[
@@ -469,13 +452,7 @@ def diag[
     var data = List[T](length=n * n, fill=rebind[T](Scalar[dtype](0)))
     for i in range(n):
         data[i * n + i] = values[i].copy()
-    return Matrix[T](
-        buffer=data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
+    return Matrix[T](data^, n, n)
 
 
 def diag[T: Numeric](var values: List[T]) -> Matrix[T]:
@@ -495,18 +472,12 @@ def diag[T: Numeric](var values: List[T]) -> Matrix[T]:
     var data = List[T](length=n * n, fill=T.zero())
     for i in range(n):
         data[i * n + i] = values[i].copy()
-    return Matrix[T](
-        buffer=data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
+    return Matrix[T](data^, n, n)
 
 
 def diag[
-    dtype: DType
-](mat: Matrix[Scalar[dtype]]) raises -> List[Scalar[dtype]]:
+    T: Copyable & Deinitable, origin: Origin, //
+](mat: MatrixView[T, origin]) raises -> List[T]:
     """Extracts the diagonal elements from a matrix.
 
     Parameters:
@@ -527,11 +498,9 @@ def diag[
             message="Matrix must be square to extract diagonal.",
         )
     var n = mat.nrows()
-    var result = List[Scalar[dtype]](length=n, fill=0)
+    var result = List[T](capacity=n)
     for i in range(n):
-        result[i] = mat._data[
-            get_offset(i, i, mat.row_stride(), mat.col_stride())
-        ]
+        result.append(mat[i, i].copy())
     return result^
 
 
@@ -566,11 +535,7 @@ def empty[
         nrows >= 0 and ncols >= 0, "A shape cannot be negative"
     )
     return Matrix[Scalar[dtype]](
-        buffer=List[Scalar[dtype]](unsafe_uninit_length=nrows * ncols),
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
+        List[Scalar[dtype]](unsafe_uninit_length=nrows * ncols), nrows, ncols
     )
 
 
@@ -620,15 +585,27 @@ def ones_like[
     return ones[Scalar[dtype]](a.nrows(), a.ncols())
 
 
+def zeros_like[
+    T: Numeric, origin: Origin, //
+](a: MatrixView[T, origin]) raises Never -> Matrix[T]:
+    """Creates a matrix of zeros with the same shape and type as `a`."""
+    return zeros[T](a.nrows(), a.ncols())
+
+
+def ones_like[
+    T: Numeric, origin: Origin, //
+](a: MatrixView[T, origin]) raises Never -> Matrix[T]:
+    """Creates a matrix of ones with the same shape and type as `a`."""
+    return ones[T](a.nrows(), a.ncols())
+
+
 def full_like[
-    dtype: DType, origin: Origin, //
-](
-    a: MatrixView[Scalar[dtype], origin], fill_value: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
+    T: Copyable & Deinitable, origin: Origin, //
+](a: MatrixView[T, origin], fill_value: T) raises Never -> Matrix[T]:
     """Creates a matrix filled with `fill_value`, shaped and typed like `a`.
 
     Parameters:
-        dtype: The data type of the matrix elements.
+        T: The type of the matrix elements.
         origin: The origin of the input view.
 
     Args:
@@ -638,7 +615,7 @@ def full_like[
     Returns:
         A new C-contiguous matrix shaped like `a`, filled with `fill_value`.
     """
-    return full[Scalar[dtype]](a.nrows(), a.ncols(), fill_value)
+    return full[T](a.nrows(), a.ncols(), fill_value)
 
 
 def empty_like[
@@ -657,10 +634,6 @@ def empty_like[
         A new C-contiguous matrix shaped like `a`, with unspecified contents.
     """
     return empty[Scalar[dtype]](a.nrows(), a.ncols())
-
-
-# The same four for a `Matrix`, so that `a = zeros_like(a)` compiles. See the
-# note at `transpose` in `routines/linalg.mojo`.
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -723,20 +696,14 @@ def arange[
                 hi,
                 " with step ",
                 by,
-                " contains no values. Linamo has no zero-size matrices.",
+                " contains no values.",
             ),
         )
 
     var data = List[Scalar[dtype]](unsafe_uninit_length=count)
     for k in range(count):
         data[k] = lo + Scalar[dtype](k) * by
-    return Matrix[Scalar[dtype]](
-        buffer=data^,
-        nrows=1,
-        ncols=count,
-        row_stride=count,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](data^, 1, count)
 
 
 def arange[
@@ -779,7 +746,8 @@ def linspace[
 
     Parameters:
         dtype: The dtype behind `T`, deduced rather than written.
-        T: The type of the matrix elements. Defaults to `Float64`.
+        T: The type of the matrix elements. Must be floating-point. Defaults to
+            `Float64`.
 
     Args:
         start: The first value.
@@ -793,6 +761,11 @@ def linspace[
     Raises:
         ValueError: If `num` is less than 1.
     """
+    comptime assert dtype.is_floating_point(), (
+        "`linspace` needs a floating-point element type, since the values are"
+        " fractions in general. Write `linspace(0.0, 1.0, 5)`, or"
+        " `linspace[Float64](0, 1, 5)` for integer bounds."
+    )
     comptime fn_name = "linspace(start, stop, num, endpoint)"
     if num < 1:
         raise ValueError(
@@ -800,7 +773,7 @@ def linspace[
             message=String(
                 "`num` must be at least 1, got ",
                 num,
-                ". Linamo has no zero-size matrices.",
+                ".",
             ),
         )
 
@@ -818,13 +791,7 @@ def linspace[
         # Pin the last element instead of trusting `first + (num - 1) * step`,
         # which lands a rounding error short of `stop`. NumPy does the same.
         data[num - 1] = rebind[Scalar[dtype]](stop)
-    return Matrix[Scalar[dtype]](
-        buffer=data^,
-        nrows=1,
-        ncols=num,
-        row_stride=num,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](data^, 1, num)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -935,7 +902,7 @@ def _tokenize_rows[
 ](text: String, function: String) raises -> List[List[T]]:
     """Splits a bracketed matrix literal into rows of parsed elements.
 
-    Elements are separated by whitespace or by commas; a nested `[...]` opens
+    Elements are separated by whitespace, or by one comma; a nested `[...]` opens
     a row. Text with no nesting is one row, so `"[1, 2, 3]"` and `"1 2 3"`
     both parse as a single row of three.
 
@@ -957,7 +924,9 @@ def _tokenize_rows[
 
     Raises:
         ValueError: If the brackets are unbalanced or nested more than two
-            deep, if a token is not a number, or if no elements are found.
+            deep, if a token is not a number, if an element is missing between
+            two commas, if a row is empty or an element stands beside a row, if
+            there is text after the matrix, or if no elements are found.
     """
     comptime LBRACKET = ord("[")
     comptime RBRACKET = ord("]")
@@ -967,6 +936,8 @@ def _tokenize_rows[
     var current = List[T]()
     var depth = 0
     var token_start = -1
+    var closed = False  # The outer bracket has been closed.
+    var after_item = False  # An element or a row stands before this byte.
 
     for i in range(len(bytes)):
         var c = Int(bytes[i])
@@ -981,14 +952,35 @@ def _tokenize_rows[
             or c == ord("\n")
             or c == ord("\r")
             or c == ord(",")
-            or c == ord(";")
         )
 
         if (opens or closes or separates) and token_start >= 0:
             current.append(parse(String(text[byte=token_start:i]), function))
             token_start = -1
+            after_item = True
+
+        if closed and not separates:
+            raise ValueError(
+                function=function,
+                message=(
+                    "There is text after the matrix. Put the rows in one more"
+                    " pair of brackets, as in '[[1, 2], [3, 4]]'."
+                ),
+            )
+        if c == ord(","):
+            if not after_item:
+                raise ValueError(
+                    function=function,
+                    message="An element is missing before a comma.",
+                )
+            after_item = False
 
         if opens:
+            if len(current) > 0:
+                raise ValueError(
+                    function=function, message="An element stands beside a row."
+                )
+            after_item = False
             depth += 1
             if depth > 2:
                 raise ValueError(
@@ -1005,9 +997,15 @@ def _tokenize_rows[
                     message="Unbalanced brackets: a ']' has no matching '['.",
                 )
             if depth == 2:
+                if len(current) == 0:
+                    raise ValueError(
+                        function=function, message="A row has no elements."
+                    )
                 rows.append(current^)
                 current = List[T]()
             depth -= 1
+            closed = depth == 0
+            after_item = True
         elif not separates and token_start < 0:
             token_start = i
 
@@ -1021,6 +1019,10 @@ def _tokenize_rows[
             message="Unbalanced brackets: a '[' has no matching ']'.",
         )
     if len(current) > 0:
+        if len(rows) > 0:
+            raise ValueError(
+                function=function, message="An element stands beside a row."
+            )
         # A literal with no nesting, such as "1 2 3", is a single row.
         rows.append(current^)
     if len(rows) == 0:

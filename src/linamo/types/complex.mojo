@@ -3,7 +3,7 @@ Defines the `Complex` element type, a complex number that a matrix can hold.
 """
 
 import std.math
-from std.complex import ComplexSIMD, ComplexScalar
+from std.complex import ComplexScalar
 
 from decimo import Numeric, Parsable, Rootable
 

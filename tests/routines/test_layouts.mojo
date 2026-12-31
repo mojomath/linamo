@@ -9,7 +9,6 @@ stride shows.
 import std.testing as testing
 import linamo as la
 from linamo.routines.math import _matmul_view_simd
-from linamo.routines.mutation import view_mut, rows_mut, fill, assign, store
 
 
 def embed[d: DType](k: Int, nr: Int, nc: Int) raises -> la.Matrix[Scalar[d]]:
@@ -135,7 +134,7 @@ def check[d: DType](nr: Int, nc: Int) raises:
         var w1 = String(d) + " layout " + String(k) + ": "
         same(v + Scalar[d](3), a + Scalar[d](3), w1 + "scalar add")
         comptime if d.is_floating_point():
-            var close = la.scalar_isclose(v, a[0, 0])
+            var close = la.isclose(v, a[0, 0])
             for i in range(nr):
                 for j in range(nc):
                     testing.assert_equal(
@@ -199,7 +198,7 @@ def test_views_of_whole_rows_and_fortran_order() raises:
     )
     var f = la.contiguous(m, order="F")
     var i = 0
-    for row in rows_mut(f):
+    for row in f.rows_mut():
         same(row.to_matrix(), m[Slice(i, i + 1), :].to_matrix(), "rows_mut")
         i += 1
     var np = la.to_numpy(f)

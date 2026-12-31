@@ -14,9 +14,8 @@ Two properties have to hold for that to be safe, and both are tested here:
 1. The conversion produces a *read-only* view, so passing the same matrix
    twice is two immutable borrows and compiles. Were it mutable, `add(a, a)`
    would be rejected as two exclusive borrows of one matrix.
-2. The conversion therefore cannot reach anything in `routines.mutation`,
-   whose signatures are pinned to `Origin[mut=True]`. A caller who never
-   imports that module still cannot obtain a mutable view.
+2. The conversion therefore cannot reach anything that writes. A mutable view
+   comes only from a method with `_mut` in its name.
 
 Property 2 is a compile-time guarantee, so it cannot be asserted at runtime;
 `test_conversion_is_read_only` checks the `mut` parameter instead, which is
@@ -25,7 +24,7 @@ the same fact in a form a test can see.
 
 import std.testing as testing
 import linamo as la
-from linamo.routines.math import add, matmul, scalar_add
+from linamo.routines.math import add, matmul, add
 from linamo.routines.logic import greater
 
 
@@ -77,7 +76,7 @@ def test_comparison_accepts_a_matrix() raises:
 def test_scalar_routine_accepts_a_matrix() raises:
     """Scalar forms dropped their `Matrix` overload too."""
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    var c = scalar_add(a, 10.0)
+    var c = add(a, 10.0)
     testing.assert_equal(c[0, 0], 11.0)
     testing.assert_equal(c[1, 1], 14.0)
 
@@ -90,10 +89,8 @@ def test_scalar_routine_accepts_a_matrix() raises:
 def test_conversion_is_read_only() raises:
     """An implicitly built view is immutable even when the matrix is a `var`.
 
-    This is what keeps `routines.mutation` the only door to a mutable view: a
-    signature pinned to `Origin[mut=True]` cannot be satisfied by this
-    conversion, so `fill(m, ...)` is a compile error rather than a silent
-    write.
+    A mutable view comes only from a method with `_mut` in its name, so a
+    routine that takes a view by conversion cannot write to the matrix.
     """
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
     var v = la.MatrixView(a)

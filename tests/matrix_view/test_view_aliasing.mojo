@@ -9,7 +9,6 @@ a single call, which is only legal because slicing yields a read-only view.
 import std.testing as testing
 import linamo as la
 from linamo.routines.math import add, sub, matmul
-from linamo.routines.mutation import fill, rows_mut, store, view_mut
 
 
 # ===----------------------------------------------------------------------===#
@@ -116,7 +115,7 @@ def test_as_imm_preserves_shape_and_strides() raises:
     var a = la.matrix[Float64](
         [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
     )
-    var v = view_mut(a, Slice(0, 3, 2), Slice(0, 3, 2))
+    var v = a.view_mut(Slice(0, 3, 2), Slice(0, 3, 2))
     var i = v.as_imm()
     testing.assert_equal(i.nrows(), v.nrows())
     testing.assert_equal(i.ncols(), v.ncols())
@@ -136,12 +135,7 @@ def test_view_mut_is_writable() raises:
     var a = la.matrix[Float64](
         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     )
-    fill(
-        view_mut(a, Slice(0, 2), Slice(1, 3)),
-        Slice(0, 2),
-        Slice(0, 2),
-        7.0,
-    )
+    a.view_mut(Slice(0, 2), Slice(1, 3)).set(Slice(0, 2), Slice(0, 2), 7.0)
     testing.assert_equal(a[0, 1], 7.0)
     testing.assert_equal(a[1, 2], 7.0)
     testing.assert_equal(a[0, 0], 0.0)
@@ -151,8 +145,8 @@ def test_view_mut_is_writable() raises:
 def test_view_mut_is_strided() raises:
     """A strided mutable sub-view writes to the right elements."""
     var a = la.matrix[Float64]([[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]])
-    var strided = view_mut(a, Slice(0, 2), Slice(0, 4, 2))
-    store[width=2](strided, 1, 0, SIMD[DType.float64, 2](5.0, 6.0))
+    var strided = a.view_mut(Slice(0, 2), Slice(0, 4, 2))
+    strided.store[2](1, 0, SIMD[DType.float64, 2](5.0, 6.0))
     testing.assert_equal(a[1, 0], 5.0)
     testing.assert_equal(a[1, 2], 6.0)
     testing.assert_equal(a[1, 1], 0.0)
@@ -163,9 +157,9 @@ def test_nested_mutable_sub_view() raises:
     var a = la.matrix[Float64](
         [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     )
-    var outer = view_mut(a, Slice(0, 3), Slice(0, 3))
-    var inner = view_mut(outer, Slice(1, 3), Slice(1, 3))
-    fill(inner, Slice(0, 2), Slice(0, 2), 3.0)
+    var outer = a.view_mut(Slice(0, 3), Slice(0, 3))
+    var inner = outer.view_mut(Slice(1, 3), Slice(1, 3))
+    inner.set(Slice(0, 2), Slice(0, 2), 3.0)
     testing.assert_equal(a[1, 1], 3.0)
     testing.assert_equal(a[2, 2], 3.0)
     testing.assert_equal(a[0, 0], 0.0)
@@ -232,7 +226,7 @@ def test_write_through_view_mut_keeps_views_valid() raises:
     """A read-only view stays usable after a write through a mutable one."""
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
     var v = a[:, :]
-    la.fill(a.view_mut(Slice(0, 1), Slice(0, 2)), 5.0)
+    a.view_mut(Slice(0, 1), Slice(0, 2)).set(5.0)
     testing.assert_equal(v[0, 1], 5.0)
     testing.assert_equal(v[1, 1], 4.0)
 
@@ -306,11 +300,11 @@ def test_reassign_from_routine_of_itself() raises:
     m = la.logical_not(m)
     testing.assert_true(Bool(m[0, 0]))
     testing.assert_false(Bool(m[0, 1]))
-    m = la.scalar_logical_xor(m, la.bool_(True))
+    m = la.logical_xor(m, la.bool_(True))
     testing.assert_false(Bool(m[0, 0]))
-    m = la.scalar_logical_or(m, la.bool_(False))
+    m = la.logical_or(m, la.bool_(False))
     testing.assert_true(Bool(m[0, 1]))
-    m = la.scalar_logical_and(m, la.bool_(False))
+    m = la.logical_and(m, la.bool_(False))
     testing.assert_false(Bool(m[0, 1]))
 
 
@@ -334,7 +328,7 @@ def test_reassign_from_operator_on_itself() raises:
 def test_rows_mut_writes_through() raises:
     """`rows_mut` yields writable rows; plain `rows()` does not."""
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    for row in rows_mut(a):
+    for row in a.rows_mut():
         row[0, 0] = 99.0
     testing.assert_equal(a[0, 0], 99.0)
     testing.assert_equal(a[1, 0], 99.0)
@@ -353,9 +347,8 @@ def test_plain_iteration_still_reads() raises:
 def test_cols_mut_writes_through() raises:
     """`cols_mut` walks columns writably."""
     var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    from linamo.routines.mutation import cols_mut
 
-    for col in cols_mut(a):
+    for col in a.cols_mut():
         col[0, 0] = 7.0
     testing.assert_equal(a[0, 0], 7.0)
     testing.assert_equal(a[0, 1], 7.0)

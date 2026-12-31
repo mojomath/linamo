@@ -5,26 +5,16 @@ Defines the `Matrix` type, which is a dynamically sized 2D matrix.
 
 from decimo import Numeric
 
-from linamo.traits.conjugable import Conjugable
 from linamo.types.complex import Complex
-from linamo.errors import IndexError, ValueError
+from linamo.errors import IndexError
 from linamo.types.matrix_iter import MatrixAxisIter
-from linamo.types.matrix_view import MatrixView
+from linamo.types.matrix_view import MatrixView, _check_lane
 import linamo.routines.linalg
 import linamo.routines.math
 import linamo.routines.logic
 import linamo.routines.manipulation
-import linamo.routines.mutation as mutation
 from linamo.utils.str import element_type_name
-from linamo.utils.formatting import (
-    ELISION,
-    elides,
-    gap_position,
-    plan_indices,
-    trim_fraction,
-    write_grid,
-    write_header,
-)
+from linamo.utils.formatting import write_header
 from linamo.utils.indexing import (
     get_offset,
     indices_within_bounds,
@@ -118,7 +108,7 @@ struct Matrix[T: Copyable & Deinitable](
     # The compiler cannot know that a `mut self` method keeps the buffer, so
     # it also rejects a view used after `m += n` or `m.set(...)`. Writes
     # through a reference or a view, `m[i, j] = x` and
-    # `fill(m.view_mut(...), x)`, leave other views valid, and so do the
+    # `m.view_mut(...).set(x)`, leave other views valid, and so do the
     # in-place operators with a scalar, which take `ref self`.
     @always_inline
     def _span(ref self) -> Span[Self.ElementType, origin_of(self._data[0])]:
@@ -203,8 +193,7 @@ struct Matrix[T: Copyable & Deinitable](
     #
     # The element access and the SIMD kernels go through raw pointers and trust
     # the layout, so these checks are the only guard and run in every build. They
-    # cost a few integer operations per matrix. The copying and moving constructors below take their layout from a matrix
-    # that already satisfies both, so they have nothing to establish.
+    # cost a few integer operations per matrix.
 
     def __init__(
         out self,
@@ -230,86 +219,33 @@ struct Matrix[T: Copyable & Deinitable](
         self._row_stride = row_stride
         self._col_stride = col_stride
 
+    def __init__(
+        out self, var buffer: List[Self.ElementType], nrows: Int, ncols: Int
+    ):
+        """Takes over a buffer that holds the elements row by row."""
+        self = Self(buffer^, nrows, ncols, ncols, 1)
+
+    # The two constructors of a zero matrix differ in how the element type
+    # spells zero. No type satisfies both `where` clauses.
     def __init__[
         d: DType, //
     ](
-        out self,
-        nrows: Int,
-        ncols: Int,
-        row_stride: Int,
-        col_stride: Int,
+        out self, nrows: Int, ncols: Int, row_stride: Int, col_stride: Int
     ) where (Self.T == Scalar[d]):
-        debug_assert[assert_mode="safe"](
-            layout_is_dense(nrows, ncols, row_stride, col_stride),
-            "`Matrix` layout is not C- or F-major",
-        )
-        debug_assert[assert_mode="safe"](
-            layout_fits_buffer(
-                nrows, ncols, row_stride, col_stride, nrows * ncols
-            ),
-            "`Matrix` layout overruns its buffer",
-        )
-        # `0` is a value only a numeric type has, so it is spelled as a
-        # `Scalar[d]` and restated as `Self.T` --- a rebind of one element,
-        # not of the buffer.
-        self._data = List[Self.ElementType](
+        """Creates a matrix of zeros with the given layout."""
+        var zeros = List[Self.ElementType](
             length=nrows * ncols, fill=rebind[Self.ElementType](Scalar[d](0))
         )
-        self._nrows = nrows
-        self._ncols = ncols
-        self._row_stride = row_stride
-        self._col_stride = col_stride
+        self = Self(zeros^, nrows, ncols, row_stride, col_stride)
 
-    # [Mojo Miji]
-    # The same constructor for an element that is not a hardware scalar. The
-    # one above needs `Scalar[d](0)` to say "zero"; every `Numeric` says it as
-    # `zero()`, so the only difference between the two bodies is where the fill
-    # value comes from. Without this overload `Matrix[BInt](2, 2, 2, 1)` fails
-    # while `zeros[BInt](2, 2)` succeeds, which is a distinction the element
-    # type does not justify.
-    #
-    # The two do not overlap: `Scalar` is the stdlib's, `Numeric` is decimo's,
-    # and Mojo's nominal conformance means no scalar conforms to it.
     def __init__(
-        out self,
-        nrows: Int,
-        ncols: Int,
-        row_stride: Int,
-        col_stride: Int,
+        out self, nrows: Int, ncols: Int, row_stride: Int, col_stride: Int
     ) where conforms_to(Self.T, Numeric):
-        debug_assert[assert_mode="safe"](
-            layout_is_dense(nrows, ncols, row_stride, col_stride),
-            "`Matrix` layout is not C- or F-major",
-        )
-        debug_assert[assert_mode="safe"](
-            layout_fits_buffer(
-                nrows, ncols, row_stride, col_stride, nrows * ncols
-            ),
-            "`Matrix` layout overruns its buffer",
-        )
-        self._data = List[Self.ElementType](
+        """Creates a matrix of zeros with the given layout."""
+        var zeros = List[Self.ElementType](
             length=nrows * ncols, fill=Self.T.zero()
         )
-        self._nrows = nrows
-        self._ncols = ncols
-        self._row_stride = row_stride
-        self._col_stride = col_stride
-
-    def __init__(out self, *, copy: Self):
-        """Initializes the matrix by copying another matrix."""
-        self._data = copy._data.copy()
-        self._nrows = copy._nrows
-        self._ncols = copy._ncols
-        self._row_stride = copy._row_stride
-        self._col_stride = copy._col_stride
-
-    def __init__(out self, *, deinit move: Self):
-        """Initializes the matrix by moving another matrix."""
-        self._data = move._data^
-        self._nrows = move._nrows
-        self._ncols = move._ncols
-        self._row_stride = move._row_stride
-        self._col_stride = move._col_stride
+        self = Self(zeros^, nrows, ncols, row_stride, col_stride)
 
     # ===--------------------------------------------------------------------===#
     # Element Access and Mutation
@@ -359,13 +295,8 @@ struct Matrix[T: Copyable & Deinitable](
             The element at the specified indices.
         """
         if row < 0 or row >= self._nrows or col < 0 or col >= self._ncols:
-            raise IndexError(
-                function=(
-                    "Matrix.__getitem__(self, row: Int, col: Int) ->"
-                    " Self.ElementType"
-                ),
-                message="Index out of bounds.",
-            )
+            _check_lane(row, self._nrows)
+            _check_lane(col, self._ncols)
         return (
             self._span()
             .unsafe_ptr()
@@ -397,7 +328,7 @@ struct Matrix[T: Copyable & Deinitable](
     # Reading two blocks of one matrix at the same time is always safe, so
     # slicing yields a read-only view and the expression above compiles. When
     # you do want to write through a sub-matrix, ask for it explicitly with
-    # `view(x, y)`, which does inherit mutability.
+    # `view_mut(x, y)`, which does inherit mutability.
     def __getitem__(
         self, x: Slice, y: Slice
     ) raises -> MatrixView[T=Self.T, origin=origin_of(self._data[0])]:
@@ -412,6 +343,20 @@ struct Matrix[T: Copyable & Deinitable](
             initial_col_stride=self._col_stride,
             initial_offset=0,
         )
+
+    def __getitem__(
+        self, row: Int, cols: Slice
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])]:
+        """Gets a read-only view of one row, as a `1 x n` view."""
+        _check_lane(row, self._nrows)
+        return self[row : row + 1, cols]
+
+    def __getitem__(
+        self, rows: Slice, col: Int
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])]:
+        """Gets a read-only view of one column, as an `n x 1` view."""
+        _check_lane(col, self._ncols)
+        return self[rows, col : col + 1]
 
     def unsafe_get(self, row: Int, col: Int) raises Never -> Self.ElementType:
         """Gets the element at the specified indices without bounds checking.
@@ -447,8 +392,7 @@ struct Matrix[T: Copyable & Deinitable](
 
         This is the same thing `m[:, :]` produces, and is the conversion the
         named routines use to accept a `Matrix` wherever a `MatrixView` is
-        expected. To write through a sub-matrix, use `view_mut` from
-        `linamo.routines.mutation`.
+        expected. To write through a sub-matrix, use `view_mut`.
         """
         return MatrixView(
             buffer=self._span(),
@@ -479,8 +423,7 @@ struct Matrix[T: Copyable & Deinitable](
 
         Nothing is copied. The rows are read-only regardless of how the
         matrix was bound: iteration is an implicit path, and implicit paths do
-        not grant write access. Use `rows_mut` from `linamo.routines.mutation`
-        to walk a matrix writably.
+        not grant write access. Use `rows_mut()` to write to the rows.
 
         Parameters:
             forward: True for first-to-last, False for last-to-first.
@@ -599,10 +542,6 @@ struct Matrix[T: Copyable & Deinitable](
     ):
         """Stores `width` elements along row `row`, starting at column `col`.
 
-        Unlike the view equivalent this can be a method, because a `Matrix`
-        owns a concretely mutable `List` - there is no generic origin whose
-        read-only instantiation the body would also have to satisfy.
-
         Parameters:
             d: The dtype of the elements, deduced from `Self.T`.
             width: How many elements to store.
@@ -615,53 +554,25 @@ struct Matrix[T: Copyable & Deinitable](
         Raises:
             IndexError: If the run would leave the matrix.
         """
-        if (
-            row < 0
-            or row >= self._nrows
-            or col < 0
-            or col > self._ncols - width
-        ):
-            raise IndexError(
-                function="Matrix.store[width](mut self, row, col, value)",
-                message="SIMD store runs past the end of the matrix.",
-            )
-        var base = get_offset(row, col, self._row_stride, self._col_stride)
-        # A `mut` rebind of the buffer would copy it, so the element type is
-        # restated on the pointer instead --- a value, and one the write goes
-        # straight through.
-        var ptr = self._data.unsafe_ptr().unsafe_bitcast[Scalar[d]]()
-        if self._col_stride == 1:
-            ptr.unsafe_offset(base).unsafe_store(value)
-        else:
-            for i in range(width):
-                ptr.unsafe_offset(base + i * self._col_stride)[] = value[i]
+        self.view_mut().store[width=width](row, col, value)
 
     # ===--------------------------------------------------------------------===#
     # Region writes
     # ===--------------------------------------------------------------------===#
 
     # Every write is spelled `set`, and which one runs is decided by the
-    # arguments: a `Self.ElementType` fills, a `MatrixView` copies. There is no
-    # ambiguity to worry about, because nothing in the library converts a
-    # scalar to a matrix, and a `Matrix` source is accepted through the
-    # implicit `Matrix` -> `MatrixView` conversion.
+    # arguments: a `Self.ElementType` fills, a `MatrixView` copies. A `Matrix`
+    # source is accepted through the implicit conversion to a view. All but the
+    # first are the same method of the writable view.
     #
-    # These are named methods rather than `__setitem__`: Mojo 1.0 routes
-    # `a[i:j, k:l] = rhs` through `__getitem__`, which would force `rhs` to be
-    # a view carrying this matrix's own origin. See `routines/mutation.mojo`.
+    # These are named methods because `a[i:j, k:l] = rhs` cannot work. With a
+    # `__setitem__` for slices the compiler passes `self` to `__getitem__` as a
+    # temporary copy in some positions, so that a slice carries the origin of a
+    # dead temporary, and expressions like `a[0:1, :] - a[1:2, :]` stop
+    # compiling. (Tested again on Mojo 1.3.)
     #
-    # Each one delegates to `routines.mutation` rather than looping over
-    # `self._data` itself. Writing the loop twice is what let the two copies
-    # drift: the version that lived here used `Slice.indices()` and agreed with
-    # Python on `m.set(3:1, ..)`, while the view constructor computed a
-    # negative extent for the same slice. One loop cannot disagree with itself.
-    #
-    # The whole-matrix scalar write is the one exception, and it does not
-    # duplicate anything: a `Matrix` owns exactly `nrows * ncols` elements at
-    # offset zero, so every slot in `data` belongs to it under either layout.
-    # That makes the write a flat walk of the buffer with no index arithmetic,
-    # no bounds to check and nothing to raise - both simpler and faster than
-    # the strided region path it would otherwise borrow.
+    # The whole-matrix fill is a flat walk: a `Matrix` owns exactly
+    # `nrows * ncols` elements at offset zero, under either layout.
     def set(mut self, value: Self.ElementType):
         """Writes one scalar into every element of the matrix.
 
@@ -679,19 +590,10 @@ struct Matrix[T: Copyable & Deinitable](
             cols: The columns to write to.
             value: The scalar written to every selected element.
         """
-        var target = mutation.view_mut(self, rows, cols)
-        mutation.fill(
-            target, Slice(0, target.nrows()), Slice(0, target.ncols()), value
-        )
+        self.view_mut().set(rows, cols, value)
 
-    def set[
-        mut_b: Bool, //, origin_b: Origin[mut=mut_b]
-    ](mut self, src: MatrixView[Self.T, origin_b]) raises:
+    def set(mut self, src: MatrixView[Self.T, _]) raises:
         """Copies `src` into the whole matrix.
-
-        Parameters:
-            mut_b: Whether the source view is mutable.
-            origin_b: The origin of the source view.
 
         Args:
             src: The source, which must match this matrix's shape exactly.
@@ -699,21 +601,12 @@ struct Matrix[T: Copyable & Deinitable](
         Raises:
             ValueError: If the shapes do not match.
         """
-        self.set(Slice(0, self._nrows), Slice(0, self._ncols), src)
+        self.view_mut().set(src)
 
-    def set[
-        mut_b: Bool, //, origin_b: Origin[mut=mut_b]
-    ](
-        mut self,
-        rows: Slice,
-        cols: Slice,
-        src: MatrixView[Self.T, origin_b],
+    def set(
+        mut self, rows: Slice, cols: Slice, src: MatrixView[Self.T, _]
     ) raises:
         """Copies `src` into the region selected by `rows` and `cols`.
-
-        Parameters:
-            mut_b: Whether the source view is mutable.
-            origin_b: The origin of the source view.
 
         Args:
             rows: The rows to write to.
@@ -723,10 +616,7 @@ struct Matrix[T: Copyable & Deinitable](
         Raises:
             ValueError: If the shapes do not match.
         """
-        var target = mutation.view_mut(self, rows, cols)
-        mutation.assign(
-            target, Slice(0, target.nrows()), Slice(0, target.ncols()), src
-        )
+        self.view_mut().set(rows, cols, src)
 
     def set(mut self, row: Int, col: Int, value: Self.ElementType) raises:
         """Writes one element.
@@ -745,35 +635,117 @@ struct Matrix[T: Copyable & Deinitable](
         """
         self[row, col] = value.copy()
 
+    def to_matrix(self) raises -> Self:
+        """Copies this matrix into a new C-contiguous one, as on a view."""
+        return self.view().to_matrix()
+
+    # ===--------------------------------------------------------------------===#
+    # Writable views
+    # ===--------------------------------------------------------------------===#
+    # A view is writable only if it comes from a method with `_mut` in its name.
+    # Slicing, `view()`, `rows()` and iteration are read-only, however the
+    # matrix was bound: a writable view is an exclusive borrow, and Mojo refuses
+    # to pass two of them to one call, so `a[0:1, :] - a[1:2, :]` would not
+    # compile if slicing inherited mutability.
+
     def view_mut(
-        ref self, x: Slice, y: Slice
-    ) raises -> MatrixView[Self.T, origin_of(self._data[0])]:
+        ref self,
+    ) -> MatrixView[Self.T, origin_of(self._data[0])] where origin_of(self).mut:
+        """Gets a writable view of the whole matrix.
+
+        The matrix has to be writable itself, such as a `var` or a `mut`
+        argument. The call does not compile otherwise.
+
+        Returns:
+            A writable view of the matrix.
+        """
+        return MatrixView(
+            buffer=self._span(),
+            nrows=self._nrows,
+            ncols=self._ncols,
+            row_stride=self._row_stride,
+            col_stride=self._col_stride,
+            offset=0,
+        )
+
+    def view_mut(
+        ref self, rows: Slice, cols: Slice
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])] where origin_of(
+        self
+    ).mut:
         """Gets a writable view of a region of this matrix.
 
-        The counterpart of `m[x, y]`, which is always read-only. The view
-        inherits the mutability of the receiver, so it is writable when bound
-        to a `var` and read-only otherwise - including when the receiver is a
-        temporary, where the result is read-only and passing it to `fill`,
-        `store` or `assign` fails to compile.
-
-        A mutable view is an exclusive borrow, so it cannot appear twice in one
+        The counterpart of `m[rows, cols]`, which is always read-only. A
+        writable view is an exclusive borrow, so it cannot appear twice in one
         expression. Use `MatrixView.as_imm()` to demote it when it has to be
         combined with another view of the same matrix.
 
         Args:
-            x: The rows to include.
-            y: The columns to include.
+            rows: The rows to include.
+            cols: The columns to include.
 
         Returns:
-            A view of the region, writable exactly when the receiver is.
+            A writable view of the region.
         """
-        return mutation.view_mut(self, x, y)
+        return MatrixView(
+            buffer=self._span(),
+            slice_x=rows,
+            slice_y=cols,
+            initial_nrows=self._nrows,
+            initial_ncols=self._ncols,
+            initial_row_stride=self._row_stride,
+            initial_col_stride=self._col_stride,
+            initial_offset=0,
+        )
+
+    def view_mut(
+        ref self, row: Int, cols: Slice
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])] where origin_of(
+        self
+    ).mut:
+        """Gets a writable view of one row."""
+        _check_lane(row, self._nrows)
+        return self.view_mut(Slice(row, row + 1), cols)
+
+    def view_mut(
+        ref self, rows: Slice, col: Int
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])] where origin_of(
+        self
+    ).mut:
+        """Gets a writable view of one column."""
+        _check_lane(col, self._ncols)
+        return self.view_mut(rows, Slice(col, col + 1))
+
+    def rows_mut[
+        forward: Bool = True
+    ](ref self) -> MatrixAxisIter[
+        Self.T, origin_of(self._data[0]), 0, forward
+    ] where origin_of(self).mut:
+        """Iterates over the rows, yielding each as a writable `1 x ncols` view.
+
+        Parameters:
+            forward: True for first-to-last, False for last-to-first.
+        """
+        return MatrixAxisIter[axis=0, forward=forward](self.view_mut())
+
+    def cols_mut[
+        forward: Bool = True
+    ](ref self) -> MatrixAxisIter[
+        Self.T, origin_of(self._data[0]), 1, forward
+    ] where origin_of(self).mut:
+        """Iterates over the columns, yielding each as a writable `nrows x 1`
+        view.
+
+        Parameters:
+            forward: True for first-to-last, False for last-to-first.
+        """
+        return MatrixAxisIter[axis=1, forward=forward](self.view_mut())
 
     # ===--------------------------------------------------------------------===#
     # Rearrangement
     # ===--------------------------------------------------------------------===#
 
-    def transpose(self) -> Matrix[Self.T]:
+    def transpose(self) raises Never -> Matrix[Self.T]:
         """Returns the transpose of this matrix.
 
         The result is a new C-contiguous matrix regardless of this matrix's
@@ -788,29 +760,7 @@ struct Matrix[T: Copyable & Deinitable](
         """
         return linamo.routines.linalg.transpose(self)
 
-    # Two bodies, identical, because the constraint has to be decidable where
-    # the call is written. `linalg.conj_transpose` is a pair of overloads
-    # split on `conforms_to(T, Conjugable)`, and inside a `Matrix[T]` whose
-    # `T` is unconstrained neither side of that split can be proved, so a
-    # single method would be ambiguous. Restating the constraint on each
-    # overload is what tells the compiler which one it is in.
-    def conj_transpose(
-        self,
-    ) -> Matrix[Self.T] where not conforms_to(Self.T, Conjugable):
-        """Returns the conjugate transpose of this matrix.
-
-        This element type is its own conjugate, so this is `transpose()`. It
-        exists so that code written in terms of `conj_transpose` reads the
-        same whatever the element type is.
-
-        Returns:
-            A new matrix with the rows and columns exchanged.
-        """
-        return linamo.routines.linalg.conj_transpose(self)
-
-    def conj_transpose(
-        self,
-    ) -> Matrix[Self.T] where conforms_to(Self.T, Conjugable):
+    def conj_transpose(self) raises Never -> Matrix[Self.T]:
         """Returns the conjugate transpose of this matrix.
 
         Element `[i, j]` of the result is the conjugate of element `[j, i]`
@@ -853,47 +803,10 @@ struct Matrix[T: Copyable & Deinitable](
     # element type can be written. The struct's `Writable` conformance carries
     # the same condition, which is what keeps `print(m)` available for
     # `Matrix[Float64]` and absent for an element type with no `write_to`.
-    def _write_grid[
-        W: Writer, //
-    ](self, mut writer: W) where conforms_to(Self.T, Writable):
-        """Writes the bracketed grid of elements, without a header.
-
-        A row `plan_indices` leaves out is an empty list, which `write_grid`
-        prints as `ELISION`; a column it leaves out carries the mark in every
-        row, so it is measured and padded like any other column.
-        """
-        var elide = elides(self._nrows, self._ncols)
-        var rows = plan_indices(self._nrows, elide)
-        var cols = plan_indices(self._ncols, elide)
-        var cells = List[List[String]]()
-        for i in rows:
-            var row = List[String]()
-            if i >= 0:
-                for j in cols:
-                    if j >= 0:
-                        row.append(
-                            trim_fraction(
-                                String(
-                                    self._data[
-                                        get_offset(
-                                            i,
-                                            j,
-                                            self._row_stride,
-                                            self._col_stride,
-                                        )
-                                    ]
-                                )
-                            )
-                        )
-                    else:
-                        row.append(String(ELISION))
-            cells.append(row^)
-        write_grid(writer, cells, gap_position(cols))
-
     def __str__(self) -> String where conforms_to(Self.T, Writable):
         """Returns the grid of elements, without the header line."""
         var text = String("")
-        self._write_grid(text)
+        self.view()._write_grid(text)
         return text^
 
     def write_to[
@@ -911,7 +824,7 @@ struct Matrix[T: Copyable & Deinitable](
             0,
         )
         writer.write("\n")
-        self._write_grid(writer)
+        self.view()._write_grid(writer)
 
     # ===------------------------------------------------------------------ ===#
     # Basic math dunders
@@ -966,9 +879,7 @@ struct Matrix[T: Copyable & Deinitable](
         d: DType, //
     ](self) -> Matrix[Scalar[d]] where Self.T == Scalar[d]:
         """Negates every element."""
-        return linamo.routines.math.scalar_rsub(
-            self._simd_view[d](), Scalar[d](0)
-        )
+        return linamo.routines.math._rsub(self._simd_view[d](), Scalar[d](0))
 
     # ===------------------------------------------------------------------ ===#
     # Element-wise product, quotient and power
@@ -994,7 +905,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Multiplies every element by a scalar, the same as `*`."""
-        return linamo.routines.math.scalar_mul(
+        return linamo.routines.math.mul(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1014,7 +925,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Divides every element by a scalar, the same as `/`."""
-        return linamo.routines.math.scalar_div(
+        return linamo.routines.math.div(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1034,7 +945,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Raises every element to a scalar power."""
-        return linamo.routines.math.scalar_pow(
+        return linamo.routines.math.pow(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1051,7 +962,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Adds a scalar to every element."""
-        return linamo.routines.math.scalar_add(
+        return linamo.routines.math.add(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1061,7 +972,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Subtracts a scalar from every element."""
-        return linamo.routines.math.scalar_sub(
+        return linamo.routines.math.sub(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1071,7 +982,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Multiplies every element by a scalar."""
-        return linamo.routines.math.scalar_mul(
+        return linamo.routines.math.mul(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1081,7 +992,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Divides every element by a scalar."""
-        return linamo.routines.math.scalar_div(
+        return linamo.routines.math.div(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1091,7 +1002,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Floor-divides every element by a scalar."""
-        return linamo.routines.math.scalar_floordiv(
+        return linamo.routines.math.floordiv(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1101,7 +1012,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Takes every element modulo a scalar."""
-        return linamo.routines.math.scalar_mod(
+        return linamo.routines.math.mod(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1162,7 +1073,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Adds every element of the matrix to a scalar (`scalar + mat`)."""
-        return linamo.routines.math.scalar_add(
+        return linamo.routines.math.add(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1172,7 +1083,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Multiplies a scalar by every element (`scalar * mat`)."""
-        return linamo.routines.math.scalar_mul(
+        return linamo.routines.math.mul(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1183,7 +1094,7 @@ struct Matrix[T: Copyable & Deinitable](
     ):
         """Subtracts every element of the matrix from a scalar (`scalar - mat`).
         """
-        return linamo.routines.math.scalar_rsub(
+        return linamo.routines.math._rsub(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1193,7 +1104,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Divides a scalar by every element of the matrix (`scalar / mat`)."""
-        return linamo.routines.math.scalar_rdiv(
+        return linamo.routines.math._rdiv(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1299,7 +1210,7 @@ struct Matrix[T: Copyable & Deinitable](
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Multiplies every element by a value, the same as `*`."""
-        return linamo.routines.math.scalar_mul(self, other)
+        return linamo.routines.math.mul(self, other)
 
     def div[
         origin: Origin, //
@@ -1313,65 +1224,62 @@ struct Matrix[T: Copyable & Deinitable](
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Divides every element by a value, the same as `/`."""
-        return linamo.routines.math.scalar_div(self, other)
+        return linamo.routines.math.div(self, other)
 
     def __add__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Adds a value to every element."""
-        return linamo.routines.math.scalar_add(self, other)
+        return linamo.routines.math.add(self, other)
 
     def __sub__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Subtracts a value from every element."""
-        return linamo.routines.math.scalar_sub(self, other)
+        return linamo.routines.math.sub(self, other)
 
     def __mul__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Multiplies every element by a value."""
-        return linamo.routines.math.scalar_mul(self, other)
+        return linamo.routines.math.mul(self, other)
 
     def __truediv__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Divides every element by a value."""
-        return linamo.routines.math.scalar_div(self, other)
+        return linamo.routines.math.div(self, other)
 
     def __radd__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Adds every element to a value (`value + mat`)."""
-        return linamo.routines.math.scalar_add(self, other)
+        return linamo.routines.math.add(self, other)
 
     def __rmul__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Multiplies a value by every element (`value * mat`)."""
-        return linamo.routines.math.scalar_mul(self, other)
+        return linamo.routines.math.mul(self, other)
 
     def __rsub__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Subtracts every element from a value (`value - mat`)."""
-        return linamo.routines.math.scalar_rsub(self, other)
+        return linamo.routines.math._rsub(self, other)
 
     def __rtruediv__(
         self, other: Self.ElementType
     ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Divides a value by every element (`value / mat`)."""
-        return linamo.routines.math.scalar_rdiv(self, other)
+        return linamo.routines.math._rdiv(self, other)
 
     # ===------------------------------------------------------------------ ===#
     # In-place operators
     # ===------------------------------------------------------------------ ===#
     # These write back through the matrix's own strides rather than allocating
     # a result, so a transposed or otherwise non-contiguous matrix keeps its
-    # layout. There is no `MatrixView` counterpart: a view is generic over
-    # `origin` and Mojo checks the body against the read-only instantiation
-    # too, so no method writing through `self._data` can be defined on it. Use
-    # the free functions in `routines/mutation.mojo` for views.
+    # layout.
     #
     # Aliasing (`a += a[:, :]`) is rejected by the borrow checker, which will
     # not pass `a` as `mut self` together with a view of it. That is why the
@@ -1395,7 +1303,7 @@ struct Matrix[T: Copyable & Deinitable](
         view.
         """
         linamo.routines.math._elementwise_inplace[func=Scalar[d].__add__](
-            rebind[Matrix[Scalar[d]]](self), other._as_simd[d]()
+            self.view_mut()._as_simd[d](), other._as_simd[d]()
         )
 
     def __iadd__[
@@ -1406,7 +1314,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise addition with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__add__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
 
     def __isub__[
         d: DType, origin: Origin, //
@@ -1417,7 +1325,7 @@ struct Matrix[T: Copyable & Deinitable](
         view.
         """
         linamo.routines.math._elementwise_inplace[func=Scalar[d].__sub__](
-            rebind[Matrix[Scalar[d]]](self), other._as_simd[d]()
+            self.view_mut()._as_simd[d](), other._as_simd[d]()
         )
 
     def __isub__[
@@ -1428,7 +1336,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise subtraction with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__sub__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
 
     def __imul__[
         d: DType, //
@@ -1438,7 +1346,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise multiplication with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__mul__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
 
     def __itruediv__[
         d: DType, //
@@ -1448,7 +1356,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise division with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__truediv__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
 
     def __ifloordiv__[
         d: DType, origin: Origin, //
@@ -1458,7 +1366,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise floor division with another matrix or view.
         """
         linamo.routines.math._elementwise_inplace[func=Scalar[d].__floordiv__](
-            rebind[Matrix[Scalar[d]]](self), other._as_simd[d]()
+            self.view_mut()._as_simd[d](), other._as_simd[d]()
         )
 
     def __ifloordiv__[
@@ -1469,7 +1377,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise floor division with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__floordiv__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
 
     def __imod__[
         d: DType, origin: Origin, //
@@ -1478,7 +1386,7 @@ struct Matrix[T: Copyable & Deinitable](
     ):
         """Performs in-place element-wise modulo with another matrix or view."""
         linamo.routines.math._elementwise_inplace[func=Scalar[d].__mod__](
-            rebind[Matrix[Scalar[d]]](self), other._as_simd[d]()
+            self.view_mut()._as_simd[d](), other._as_simd[d]()
         )
 
     def __imod__[
@@ -1489,12 +1397,51 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs in-place element-wise modulo with a scalar."""
         linamo.routines.math._scalar_elementwise_inplace[
             func=Scalar[d].__mod__
-        ](rebind[Matrix[Scalar[d]]](self), rebind[Scalar[d]](other))
+        ](self.view_mut()._as_simd[d](), rebind[Scalar[d]](other))
+
+    # The same for exact and complex elements. An element allocates anyway, so
+    # the result is computed first and then copied in.
+
+    def __iadd__(
+        mut self, other: MatrixView[Self.T, _]
+    ) raises where conforms_to(Self.T, Numeric):
+        """Performs in-place element-wise addition with a matrix or view."""
+        self.view_mut().set(linamo.routines.math.add(self, other))
+
+    def __iadd__(
+        ref self, other: Self.ElementType
+    ) raises where conforms_to(Self.T, Numeric) and origin_of(self).mut:
+        """Performs in-place element-wise addition with a value."""
+        self.view_mut().set(linamo.routines.math.add(self, other))
+
+    def __isub__(
+        mut self, other: MatrixView[Self.T, _]
+    ) raises where conforms_to(Self.T, Numeric):
+        """Performs in-place element-wise subtraction with a matrix or view."""
+        self.view_mut().set(linamo.routines.math.sub(self, other))
+
+    def __isub__(
+        ref self, other: Self.ElementType
+    ) raises where conforms_to(Self.T, Numeric) and origin_of(self).mut:
+        """Performs in-place element-wise subtraction with a value."""
+        self.view_mut().set(linamo.routines.math.sub(self, other))
+
+    def __imul__(
+        ref self, other: Self.ElementType
+    ) raises where conforms_to(Self.T, Numeric) and origin_of(self).mut:
+        """Performs in-place element-wise multiplication with a value."""
+        self.view_mut().set(linamo.routines.math.mul(self, other))
+
+    def __itruediv__(
+        ref self, other: Self.ElementType
+    ) raises where conforms_to(Self.T, Numeric) and origin_of(self).mut:
+        """Performs in-place element-wise division with a value."""
+        self.view_mut().set(linamo.routines.math.div(self, other))
 
     # ===------------------------------------------------------------------ ===#
     # Comparison operators
     # ===------------------------------------------------------------------ ===#
-    # These return an element-wise `Matrix[DType.bool]` mask, as in NumPy —
+    # These return an element-wise `Matrix[Scalar[DType.bool]]` mask, as in NumPy —
     # not a single `Bool`. `Matrix` therefore deliberately does not conform to
     # `EqualityComparable`; use `utils/test_utils.assert_matrices_equal` to ask
     # whether two matrices are wholly identical.
@@ -1517,7 +1464,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Performs element-wise less-than comparison against a scalar."""
-        return linamo.routines.logic.scalar_less(
+        return linamo.routines.logic.less(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1541,7 +1488,7 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs element-wise less-than-or-equal comparison against a
         scalar.
         """
-        return linamo.routines.logic.scalar_less_equal(
+        return linamo.routines.logic.less_equal(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1563,7 +1510,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Performs element-wise greater-than comparison against a scalar."""
-        return linamo.routines.logic.scalar_greater(
+        return linamo.routines.logic.greater(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1587,9 +1534,44 @@ struct Matrix[T: Copyable & Deinitable](
         """Performs element-wise greater-than-or-equal comparison against a
         scalar.
         """
-        return linamo.routines.logic.scalar_greater_equal(
+        return linamo.routines.logic.greater_equal(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
+
+    def __eq__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Scalar[DType.bool]] where conforms_to(
+        Self.T, Numeric
+    ) and conforms_to(Self.T, Equatable):
+        """Element-wise equality comparison with an exact or complex matrix."""
+        return linamo.routines.logic.equal(self.view(), other)
+
+    def __eq__(
+        self, other: Self.ElementType
+    ) raises -> Matrix[Scalar[DType.bool]] where conforms_to(
+        Self.T, Numeric
+    ) and conforms_to(Self.T, Equatable):
+        """Element-wise equality comparison against an exact or complex value.
+        """
+        return linamo.routines.logic.equal(self.view(), other)
+
+    def __ne__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Scalar[DType.bool]] where conforms_to(
+        Self.T, Numeric
+    ) and conforms_to(Self.T, Equatable):
+        """Element-wise inequality comparison with an exact or complex matrix.
+        """
+        return linamo.routines.logic.not_equal(self.view(), other)
+
+    def __ne__(
+        self, other: Self.ElementType
+    ) raises -> Matrix[Scalar[DType.bool]] where conforms_to(
+        Self.T, Numeric
+    ) and conforms_to(Self.T, Equatable):
+        """Element-wise inequality comparison against an exact or complex value.
+        """
+        return linamo.routines.logic.not_equal(self.view(), other)
 
     def __eq__[
         d: DType, origin: Origin, //
@@ -1609,7 +1591,7 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Performs element-wise equality comparison against a scalar."""
-        return linamo.routines.logic.scalar_equal(
+        return linamo.routines.logic.equal(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
 
@@ -1631,6 +1613,6 @@ struct Matrix[T: Copyable & Deinitable](
         Self.T == Scalar[d]
     ):
         """Performs element-wise inequality comparison against a scalar."""
-        return linamo.routines.logic.scalar_not_equal(
+        return linamo.routines.logic.not_equal(
             self._simd_view[d](), rebind[Scalar[d]](other)
         )
