@@ -656,6 +656,79 @@ def empty_like[
     return empty[Scalar[dtype]](a.nrows(), a.ncols())
 
 
+# The same four for a `Matrix`, so that `a = zeros_like(a)` compiles. See the
+# note at `transpose` in `routines/linalg.mojo`.
+
+
+def zeros_like[
+    dtype: DType, //
+](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
+    """Creates a matrix shaped and typed like `a`, filled with zeros.
+
+    Parameters:
+        dtype: The data type of the matrix elements.
+
+    Args:
+        a: The matrix whose shape is copied.
+
+    Returns:
+        A new C-contiguous matrix shaped like `a`, filled with zeros.
+    """
+    return zeros[Scalar[dtype]](a.nrows(), a.ncols())
+
+
+def ones_like[
+    dtype: DType, //
+](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
+    """Creates a matrix shaped and typed like `a`, filled with ones.
+
+    Parameters:
+        dtype: The data type of the matrix elements.
+
+    Args:
+        a: The matrix whose shape is copied.
+
+    Returns:
+        A new C-contiguous matrix shaped like `a`, filled with ones.
+    """
+    return ones[Scalar[dtype]](a.nrows(), a.ncols())
+
+
+def full_like[
+    dtype: DType, //
+](a: Matrix[Scalar[dtype]], fill_value: Scalar[dtype]) -> Matrix[Scalar[dtype]]:
+    """Creates a matrix shaped and typed like `a`, filled with `fill_value`.
+
+    Parameters:
+        dtype: The data type of the matrix elements.
+
+    Args:
+        a: The matrix whose shape is copied.
+        fill_value: The value to fill the result with.
+
+    Returns:
+        A new C-contiguous matrix shaped like `a`, filled with `fill_value`.
+    """
+    return full[Scalar[dtype]](a.nrows(), a.ncols(), fill_value)
+
+
+def empty_like[
+    dtype: DType, //
+](a: Matrix[Scalar[dtype]]) -> Matrix[Scalar[dtype]]:
+    """Creates a matrix shaped and typed like `a`, with unspecified contents.
+
+    Parameters:
+        dtype: The data type of the matrix elements.
+
+    Args:
+        a: The matrix whose shape is copied.
+
+    Returns:
+        A new C-contiguous matrix shaped like `a`, with unspecified contents.
+    """
+    return empty[Scalar[dtype]](a.nrows(), a.ncols())
+
+
 # ===---------------------------------------------------------------------- ===#
 # Range constructors
 # ===---------------------------------------------------------------------- ===#

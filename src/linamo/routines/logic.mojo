@@ -718,6 +718,54 @@ def logical_not[
     )
 
 
+# The non-raising routines again for a `Matrix`, so that `m = logical_not(m)`
+# compiles. See the note at `transpose` in `routines/linalg.mojo`.
+
+
+def scalar_logical_and[
+    dtype: DType, //
+](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise conjunction of a matrix with a single value."""
+    return scalar_logical_and(mat.view(), scalar)
+
+
+def scalar_logical_or[
+    dtype: DType, //
+](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise disjunction of a matrix with a single value."""
+    return scalar_logical_or(mat.view(), scalar)
+
+
+def scalar_logical_xor[
+    dtype: DType, //
+](mat: Matrix[Scalar[dtype]], scalar: Scalar[dtype]) -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise exclusive disjunction of a matrix with a single value."""
+    return scalar_logical_xor(mat.view(), scalar)
+
+
+def logical_not[
+    dtype: DType, //
+](mat: Matrix[Scalar[dtype]]) -> Matrix[Scalar[DType.bool]]:
+    """Element-wise negation of a matrix: True where the element is zero.
+
+    Parameters:
+        dtype: The data type of the matrix elements.
+
+    Args:
+        mat: The matrix to negate.
+
+    Returns:
+        A boolean matrix of the same shape as `mat`.
+    """
+    return logical_not(mat.view())
+
+
 # ===---------------------------------------------------------------------- ===#
 # Boolean reductions
 # ===---------------------------------------------------------------------- ===#

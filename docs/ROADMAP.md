@@ -4,7 +4,7 @@ Linamo development roadmap. Phases are prioritized for use as the linear
 algebra foundation of [stamojo](https://github.com/mojomath/stamojo) (a
 statistical modeling library, similar to statsmodels).
 
-Last reviewed: **2026-12-29**
+Last reviewed: **2026-12-31**
 
 - [Phase 0 — Core Types \& Basic Operations](#phase-0--core-types--basic-operations)
 - [Phase 1 — Matrix Fundamentals](#phase-1--matrix-fundamentals)
@@ -254,8 +254,9 @@ closed.
 
 Two related fixes. `Matrix.__getitem__` used to return a reference whose origin
 named one computed element, and forming a second invalidated the first, so
-`a[0, 0] + a[1, 1]` did not compile; it now returns through
-`origin_of(self.data)`, the whole buffer. And `__setitem__` stays absent:
+`a[0, 0] + a[1, 1]` did not compile; it was changed to return through
+`origin_of(self.data)`, the whole buffer (since 2026-12-31 the elements of the
+buffer, `self._data[0]`). And `__setitem__` stays absent:
 merely defining it makes the compiler pass `self` to `__getitem__` as a
 temporary copy in some positions, so a sliced view carries the origin of a dead
 temporary and `a[0:1, :] - a[1:2, :]` breaks again. Reproduced in twenty lines
@@ -360,11 +361,11 @@ making the function type generic over lane count.
 **Invariant: a matrix's element buffer is fixed at construction.** `reshape`,
 `resize`, `flatten` and `astype` return new matrices; nothing here grows,
 shrinks or reallocates the `data` of an existing one. That is a safety rule, not
-a style preference. A `MatrixView` holds a `Span` over `origin_of(m.data)`,
-which captures the `List`'s heap pointer, so growing that `List` leaves every
-live view dangling — and Mojo 1.0 will not catch it, because the borrow checker
-enforces origins at call sites and a later `m.data.append(...)` is not one.
-`local/origin_demos/` (gitignored) has a runnable demonstration.
+a style preference. A `MatrixView` holds a `Span` with the `List`'s heap
+pointer, so growing that `List` leaves every live view dangling. Mojo 1.0 did
+not catch that. Since Mojo 1.3 a `List` has an interior origin for its elements,
+and the views carry it, so using a view after its matrix was reassigned or
+changed as a whole is a compile error.
 
 The module splits by what it returns. `reshape`, `resize`, `flatten`,
 `contiguous`, `reorder_layout` and `astype` allocate and return an owning
@@ -1346,3 +1347,10 @@ call site keeps it.
 |            | channel and the source of Decimo. Phase 8 finished on `svd`:  |
 |            | the 2-norm, -2 norm and nuclear norm of `norm`, `cond`,       |
 |            | `matrix_rank` and `pinv`. 877 tests, zero warnings.           |
+| 2026-12-31 | Views, iterators and element references carry the interior    |
+|            | origin of the buffer, so using one after its matrix was       |
+|            | reassigned or changed as a whole no longer compiles. Nine     |
+|            | programs that must not compile are checked with the tests.    |
+|            | The exported routines that do not raise have an overload for  |
+|            | `Matrix`, so that `a = transpose(a)` compiles. 881 tests,     |
+|            | zero warnings.                                                |

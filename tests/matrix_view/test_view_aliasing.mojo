@@ -220,6 +220,73 @@ def test_view_equals_full_slice() raises:
     testing.assert_equal(v[1, 1], full[1, 1])
 
 
+def test_element_write_keeps_views_valid() raises:
+    """A view stays usable after an element write, and sees the new value."""
+    var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+    var v = a[0:2, 0:1]
+    a[1, 0] = 9.0
+    testing.assert_equal(v[1, 0], 9.0)
+
+
+def test_write_through_view_mut_keeps_views_valid() raises:
+    """A read-only view stays usable after a write through a mutable one."""
+    var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+    var v = a[:, :]
+    la.fill(a.view_mut(Slice(0, 1), Slice(0, 2)), 5.0)
+    testing.assert_equal(v[0, 1], 5.0)
+    testing.assert_equal(v[1, 1], 4.0)
+
+
+def test_reassign_from_routine_of_itself() raises:
+    """`a = f(a)` must compile for the routines that do not raise."""
+    var a = la.matrix[Float64]([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    a = la.transpose(a)
+    testing.assert_equal(a.nrows(), 3)
+    testing.assert_equal(a[2, 0], 3.0)
+    testing.assert_equal(a[0, 1], 4.0)
+    a = la.conj_transpose(a)
+    testing.assert_equal(a.nrows(), 2)
+    testing.assert_equal(a[1, 0], 4.0)
+    a = la.full_like(a, 7.0)
+    testing.assert_equal(a[1, 2], 7.0)
+    a = la.ones_like(a)
+    testing.assert_equal(a[1, 2], 1.0)
+    a = la.zeros_like(a)
+    testing.assert_equal(a[1, 2], 0.0)
+    a = la.empty_like(a)
+    testing.assert_equal(a.ncols(), 3)
+
+    var c = la.matrix[la.CFloat64](
+        [[la.CFloat64(1.0, 2.0), la.CFloat64(3.0, 4.0)]]
+    )
+    c = la.conj_transpose(c)
+    testing.assert_equal(c.nrows(), 2)
+    testing.assert_equal(c[1, 0].im(), -4.0)
+
+    var m = la.matrix[Float64]([[0.0, 2.0]]) > 1.0
+    m = la.logical_not(m)
+    testing.assert_true(Bool(m[0, 0]))
+    testing.assert_false(Bool(m[0, 1]))
+    m = la.scalar_logical_xor(m, la.bool_(True))
+    testing.assert_false(Bool(m[0, 0]))
+    m = la.scalar_logical_or(m, la.bool_(False))
+    testing.assert_true(Bool(m[0, 1]))
+    m = la.scalar_logical_and(m, la.bool_(False))
+    testing.assert_false(Bool(m[0, 1]))
+
+
+def test_reassign_from_operator_on_itself() raises:
+    """Operators on the matrix, and on a view with raising routines."""
+    var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+    a = a * 2.0
+    a = a + a[:, :]
+    a = -a
+    testing.assert_equal(a[1, 1], -16.0)
+    var t = a[:, :] * 0.5
+    a = t^
+    testing.assert_equal(a[1, 1], -8.0)
+
+
 # ===----------------------------------------------------------------------===#
 # Writable iteration is opt-in
 # ===----------------------------------------------------------------------===#

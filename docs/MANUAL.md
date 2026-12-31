@@ -265,6 +265,44 @@ The view remembers *whose* memory it is looking at, in its type. That is the
 behind it — the compiler will not destroy a matrix while a view of it is still
 alive. No unsafe pointer ever appears in a public signature.
 
+The origin names the *elements* of the matrix, not only the matrix, so a view is
+also invalid once its matrix has been replaced or changed as a whole. Using it
+after that is a compile error:
+
+```mojo
+var a = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+var v = a[0:2, 0:1]
+a = la.zeros[Float64](1, 1)    # the buffer `v` looked at is freed here
+print(v)                       # does not compile
+```
+
+```console
+error: use of invalidated interior reference 'a._data["element"]'
+```
+
+The compiler cannot see which functions keep the buffer, so passing the matrix
+as a `mut` argument ends the use of earlier views too. That covers `a += 1.0`,
+`a.set(...)`, `a.store(...)`, `sort_inplace(a, axis)`, `swap(a, b)` and any
+function of yours that takes `mut m: Matrix[...]`. Slice again afterwards.
+Writes to single elements, `a[i, j] = x`, and writes through `a.view_mut(...)`
+leave earlier views valid, and those views see the new values.
+
+For the same reason, a matrix cannot always be assigned from a view of itself.
+`a = la.transpose(a)` and `a = a * 2.0` are fine. With a view written out, or
+with a function of yours that takes a `MatrixView`, it does not compile if the
+function does not raise, because such a function builds its result in place:
+
+```mojo
+a = a[:, :] * 2.0          # does not compile
+```
+
+Go through a temporary:
+
+```mojo
+var t = a[:, :] * 2.0
+a = t^
+```
+
 Whether a view can *write* to that data is carried in the type too, as the
 `mut` field of its origin. No method on either type hands out a writable view:
 `m.view()`, `m[a:b, c:d]`, `rows()`, `cols()` and iteration are all read-only,
@@ -376,8 +414,8 @@ taking `ref self`, so:
 
 ```console
 $ grep -rn "ref self," src/linamo/types/
-src/linamo/types/matrix.mojo:348:        ref self, row: Int, col: Int
-src/linamo/types/matrix.mojo:748:        ref self, x: Slice, y: Slice
+src/linamo/types/matrix.mojo:347:        ref self, row: Int, col: Int
+src/linamo/types/matrix.mojo:749:        ref self, x: Slice, y: Slice
 ```
 
 Two lines: element access, and `view_mut`. Both are named in the tables above.
@@ -1048,8 +1086,8 @@ temporary, so a view can never outlive what it points at. Mutability is only
 ever inherited, never manufactured.
 
 **A mutable view is an exclusive borrow.** It cannot appear twice in one
-expression, and nothing else may read the matrix while it is alive. Demote it
-with `as_imm()` when you need to read through it more than once.
+expression, nor together with another view of the same matrix. Demote it with
+`as_imm()` when you need to read through it more than once.
 
 The slice arguments are `Slice(start, stop)` values rather than `a:b` syntax,
 because `a:b` is only legal inside `[]`. `Slice(a, b, step)` works too.
@@ -1729,10 +1767,9 @@ assign(ov, matmul(v, v))      # writes into the freed block — silently lost
 
 This compiles, runs, prints no warning, and `out` ends up all zeros. An origin
 tracks the array *handle*, not the heap block behind it, so a reallocation slips
-underneath it. The same hole exists for `Matrix` and is described in
-[Appendix A](#appendix-a-how-it-works-inside); Linamo's own code avoids it by
-never growing a buffer that a view might be borrowing, and code using this
-bridge has to make the same promise by hand.
+underneath it. A view of a `Matrix` does not have this hole, because its origin
+names the elements inside the matrix; an `NDArray` offers no such origin, so
+code using this bridge has to keep the promise by hand.
 
 The narrow rule, then: **treat the NuMojo array as frozen in shape for as long
 as the view lives.** Read it, write through it, but do not resize it, and let
@@ -2092,9 +2129,9 @@ innermost one contains an algorithm:
 | Named routine | `routines/*.mojo`, public       | any operand pair to a pair of views     |
 | Kernel        | `routines/*.mojo`, `_`-prefixed | the actual loop, layout dispatch inside |
 
-**The permutations collapse at the call site, not in the library.** Every
-public routine takes `MatrixView` operands and nothing else --- one signature,
-not four:
+**The permutations collapse at the call site, not in the library.** A binary
+routine takes `MatrixView` operands and nothing else --- one signature, not
+four:
 
 ```mojo
 def add[d: DType, origin_a: Origin, origin_b: Origin](
@@ -2108,18 +2145,22 @@ def add[d: DType, origin_a: Origin, origin_b: Origin](
 inserts the conversion. It is the same O(1) metadata copy `view()` performs, so
 nothing is allocated and nothing is copied.
 
+A few routines with one operand that do not raise, such as `transpose` and
+`zeros_like`, have a second overload that takes a `Matrix`. It is there so that
+`a = la.transpose(a)` compiles, and the result is the same.
+
 Two details make that constructor safe, and both are load-bearing:
 
 ```mojo
 @implicit
 def __init__[d: DType](
-    out self: MatrixView[d, ImmOrigin(origin_of(m._data))], ref m: Matrix[d]
+    out self: MatrixView[d, ImmOrigin(origin_of(m._data[0]))], ref m: Matrix[d]
 ):
 ```
 
 The argument is `ref m`, and only `ref` binds the origin to the *caller's*
 storage. Under `imm`, `read` or the default convention the argument gets its
-own origin --- `origin_of(m._data)` then names the callee's parameter slot ---
+own origin --- `origin_of(m._data[0])` then names the callee's parameter slot ---
 so the target type is one no caller can name, and every call site fails to
 convert. And the result is wrapped in `ImmOrigin(...)`, so a `var` matrix
 converts to a **read-only** view. Without that, `add(a, a)` would be two

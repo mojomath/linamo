@@ -15,12 +15,10 @@ the borrow checker keeps the source alive for exactly as long as the result is.
 > **Invariant: a matrix's element buffer is fixed at construction.** Nothing in
 > this module grows, shrinks or reallocates the `data` of an existing matrix.
 > This is a safety rule, not a style preference. A `MatrixView` holds a `Span`
-> over `origin_of(m._data)`, which captures the `List`'s heap pointer; growing
-> that `List` reallocates and leaves every live view dangling, and Mojo 1.0
-> does not catch it --- the borrow checker enforces origins at *call sites*,
-> and a later `m._data.append(...)` in the same scope is not a call site it
-> inspects. `resize` therefore returns a new matrix where NuMojo's mutated one
-> in place.
+> over the elements of `m._data`, and growing that `List` moves them, so every
+> live view would dangle. Views carry the interior origin of the `List`, so the
+> compiler rejects the use of a view after such a change; still, `resize`
+> returns a new matrix where NuMojo's mutated one in place.
 
 Two conventions carried over from the rest of the routine layer. Operands are
 `MatrixView`, and a `Matrix` converts implicitly (see the `@implicit`

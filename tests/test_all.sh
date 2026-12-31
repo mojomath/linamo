@@ -20,6 +20,8 @@ find tests -name "test_*.mojo" -type f | sort | while read f; do
     pixi run mojo run "${INCLUDES[@]}" -D ASSERT=all "$f"
 done
 
+bash ./tests/test_compile_fail.sh
+
 echo ""
 echo "=========================================="
 echo "All tests passed!"

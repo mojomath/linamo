@@ -164,7 +164,7 @@ struct MatrixView[
     #
     # Two details make it work. The argument is `ref m`: only `ref` binds the
     # origin to the caller's storage. Under `imm`, `read` or the default
-    # convention, `origin_of(m._data)` names the callee's own parameter slot, so
+    # convention, `origin_of(m._data[0])` names the callee's own parameter slot, so
     # the conversion is one no caller can satisfy and every call site fails to
     # compile. And the result is wrapped in `ImmOrigin(...)`, so a `var` matrix
     # yields a *read-only* view; without that, `add(a, a)` would be two mutable
@@ -172,7 +172,10 @@ struct MatrixView[
     @implicit
     def __init__[
         E: Copyable & Deinitable, //
-    ](out self: MatrixView[E, ImmOrigin(origin_of(m._data))], ref m: Matrix[E]):
+    ](
+        out self: MatrixView[E, ImmOrigin(origin_of(m._data[0]))],
+        ref m: Matrix[E],
+    ):
         """Converts a `Matrix` into a read-only view of the whole matrix.
 
         Parameters:
@@ -181,9 +184,7 @@ struct MatrixView[
         Args:
             m: The matrix to view.
         """
-        self._data = rebind[Span[E, ImmOrigin(origin_of(m._data))]](
-            Span(m._data).as_imm()
-        )
+        self._data = Span(m._data).as_imm()
         self._nrows = m.nrows()
         self._ncols = m.ncols()
         self._row_stride = m.row_stride()

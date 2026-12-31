@@ -9,8 +9,8 @@ name: Rebuild the online book
 # Worker, Settings > Builds > Deploy Hooks. Without the secret, the job does
 # nothing.
 #
-# When the site moves from main to the latest release tag, trigger this on
-# `release: types: [published]` instead of on a push.
+# The site shows the latest release at / and main at /dev/. A push to main
+# changes /dev/ only; the release at / is set in versions.txt of linamo-docs.
 
 on:
   push:

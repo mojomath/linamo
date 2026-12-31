@@ -106,28 +106,26 @@ struct Matrix[T: Copyable & Deinitable](
     # Retrieve attributes
     # ===--------------------------------------------------------------------===#
     # [Mojo Miji]
-    # Since Mojo 1.3 a span of a `List` carries the list's *interior* origin,
-    # `self._data["element"]`, and not the origin of the list itself. Linamo's
-    # views, iterators and element references are all typed over
-    # `origin_of(self._data)`, so the span is renamed to that origin here, and
-    # once more where `MatrixView` is built from a matrix. Nothing is lost
-    # against Mojo 1.2, which gave the span this origin in the first place.
+    # A span of a `List` carries the list's *interior* origin,
+    # `self._data["element"]`, which is spelled `origin_of(self._data[0])` and
+    # is not the origin of the list itself. Linamo's views, iterators and
+    # element references are all typed over it, and that is what makes the
+    # compiler reject a view that is used after its matrix was reassigned, as
+    # in `var v = m[0:2, :]` followed by `m = resize(m, 300, 300)`. Under
+    # `origin_of(self._data)` the same code compiles and reads freed memory,
+    # so do not rename the span to that origin.
     #
-    # What is not gained is the check the interior origin brings: with it, the
-    # compiler rejects a view that is used after its matrix was reassigned,
-    # as in `var v = m[0:2, :]` followed by `m = resize(m, 300, 300)`, which
-    # compiles here and leaves `v` pointing at freed memory. The price would
-    # be that any in-place change to the matrix, `m += 1.0` say, is rejected
-    # too while a view of it is alive.
+    # The compiler cannot know that a `mut self` method keeps the buffer, so
+    # it also rejects a view used after `m += 1.0` or `m.set(...)`. Writes
+    # through a reference or a view, `m[i, j] = x` and
+    # `fill(m.view_mut(...), x)`, leave other views valid.
     @always_inline
-    def _span(ref self) -> Span[Self.ElementType, origin_of(self._data)]:
-        """Returns the buffer as a span over the origin of the buffer."""
-        return rebind[Span[Self.ElementType, origin_of(self._data)]](
-            Span(self._data)
-        )
+    def _span(ref self) -> Span[Self.ElementType, origin_of(self._data[0])]:
+        """Returns the buffer as a span over the origin of its elements."""
+        return Span(self._data)
 
     @always_inline
-    def data(self) -> Span[Self.ElementType, origin_of(self._data)]:
+    def data(self) -> Span[Self.ElementType, origin_of(self._data[0])]:
         """Returns the underlying data of the matrix."""
         return self._span()
 
@@ -327,8 +325,9 @@ struct Matrix[T: Copyable & Deinitable](
     # Thus, `__setitem__` is not needed as a separate method.
     #
     # [Mojo Miji]
-    # The returned origin is `origin_of(self._data)` - the whole buffer - and
-    # not the finer `self._data[row * row_stride + col * col_stride]`, which is
+    # `ref[self._data[0]]` is short for `ref[origin_of(self._data[0])]`. It
+    # names the elements of the buffer as a whole, whatever the index, and not
+    # the finer `self._data[row * row_stride + col * col_stride]`, which is
     # what this method used to name. A per-element origin sounds more precise,
     # and it is, but forming a second one invalidated the first, so
     #
@@ -336,7 +335,7 @@ struct Matrix[T: Copyable & Deinitable](
     #
     # did not compile on a `var` matrix. Naming the buffer instead lets any
     # number of element references coexist. The reference has to be built from
-    # a pointer because `self._data[i]` would re-derive the narrow origin.
+    # a pointer because `self._data[i]` would check the bounds a second time.
     #
     # `__setitem__` is deliberately absent, and not only because the mutable
     # reference above makes it unnecessary. Defining `__setitem__` on this type
@@ -346,7 +345,7 @@ struct Matrix[T: Copyable & Deinitable](
     # spelled `set(...)` for the same reason.
     def __getitem__(
         ref self, row: Int, col: Int
-    ) raises -> ref[origin_of(self._data)] Self.ElementType:
+    ) raises -> ref[self._data[0]] Self.ElementType:
         """Gets the element at the specified indices.
 
         Args:
@@ -374,8 +373,8 @@ struct Matrix[T: Copyable & Deinitable](
         )
 
     # [Mojo Miji]
-    # When you pass `Self.T` and `origin_of(self)` as parameters to the
-    # `MatrixView` type, you are creating a new, specific instantiation of the
+    # When you pass `Self.T` and `origin_of(self._data[0])` as parameters to
+    # the `MatrixView` type, you are creating a new, specific instantiation of the
     # generic `MatrixView` type that is tailored to the certain data type and
     # the origin of the current matrix instance.
     # In another word, if you have a matrix of type `int64` and is called `a`,
@@ -388,7 +387,7 @@ struct Matrix[T: Copyable & Deinitable](
     # [Mojo Miji]
     # Note that `self` is taken by `read` and not by `ref` here. That single
     # word decides the mutability of every view slicing produces: with `ref`,
-    # `origin_of(self._data)` would inherit the caller's mutability, so slicing
+    # `origin_of(self._data[0])` would inherit the caller's mutability, so slicing
     # a `var` matrix would hand back a *mutable* view. Two mutable views of the
     # same matrix cannot be passed to one call, which would make the most
     # ordinary expressions in linear algebra illegal:
@@ -401,7 +400,7 @@ struct Matrix[T: Copyable & Deinitable](
     # `view(x, y)`, which does inherit mutability.
     def __getitem__(
         self, x: Slice, y: Slice
-    ) raises -> MatrixView[T=Self.T, origin=origin_of(self._data)]:
+    ) raises -> MatrixView[T=Self.T, origin=origin_of(self._data[0])]:
         """Gets a read-only view of the specified rows and columns."""
         return MatrixView(
             buffer=self._span(),
@@ -443,7 +442,7 @@ struct Matrix[T: Copyable & Deinitable](
     # `m.view() - m.view()` was rejected as two mutable borrows of one matrix,
     # and meant an innocuous-looking call was a write door. It is now a
     # shorthand for `m[:, :]` and nothing more.
-    def view(imm self) -> MatrixView[Self.T, origin_of(self._data)]:
+    def view(imm self) -> MatrixView[Self.T, origin_of(self._data[0])]:
         """Gets a read-only view of the entire matrix.
 
         This is the same thing `m[:, :]` produces, and is the conversion the
@@ -475,7 +474,7 @@ struct Matrix[T: Copyable & Deinitable](
 
     def rows[
         forward: Bool = True
-    ](self) -> MatrixAxisIter[Self.T, origin_of(self._data), 0, forward]:
+    ](self) -> MatrixAxisIter[Self.T, origin_of(self._data[0]), 0, forward]:
         """Iterates over the rows, yielding each as a `1 x ncols` view.
 
         Nothing is copied. The rows are read-only regardless of how the
@@ -490,7 +489,7 @@ struct Matrix[T: Copyable & Deinitable](
 
     def cols[
         forward: Bool = True
-    ](self) -> MatrixAxisIter[Self.T, origin_of(self._data), 1, forward]:
+    ](self) -> MatrixAxisIter[Self.T, origin_of(self._data[0]), 1, forward]:
         """Iterates over the columns, yielding each as an `nrows x 1` view.
 
         Parameters:
@@ -500,7 +499,7 @@ struct Matrix[T: Copyable & Deinitable](
 
     def __iter__(
         self,
-    ) -> MatrixAxisIter[Self.T, origin_of(self._data), 0, True]:
+    ) -> MatrixAxisIter[Self.T, origin_of(self._data[0]), 0, True]:
         """Iterates over the rows, so `for row in matrix` walks row views."""
         return self.rows()
 
@@ -510,7 +509,7 @@ struct Matrix[T: Copyable & Deinitable](
     # lands.
     def __reversed__(
         self,
-    ) -> MatrixAxisIter[Self.T, origin_of(self._data), 0, False]:
+    ) -> MatrixAxisIter[Self.T, origin_of(self._data[0]), 0, False]:
         """Iterates over the rows from last to first."""
         return self.rows[False]()
 
@@ -528,7 +527,7 @@ struct Matrix[T: Copyable & Deinitable](
     @always_inline
     def _simd_view[
         d: DType
-    ](imm self) -> MatrixView[Scalar[d], origin_of(self._data)] where (
+    ](imm self) -> MatrixView[Scalar[d], origin_of(self._data[0])] where (
         Self.T == Scalar[d]
     ):
         """Returns a read-only view with the element type restated.
@@ -539,7 +538,9 @@ struct Matrix[T: Copyable & Deinitable](
         Returns:
             The same elements, typed so that the SIMD routines accept them.
         """
-        return rebind[MatrixView[Scalar[d], origin_of(self._data)]](self.view())
+        return rebind[MatrixView[Scalar[d], origin_of(self._data[0])]](
+            self.view()
+        )
 
     def load[
         d: DType, //, width: Int = 1
@@ -746,7 +747,7 @@ struct Matrix[T: Copyable & Deinitable](
 
     def view_mut(
         ref self, x: Slice, y: Slice
-    ) raises -> MatrixView[Self.T, origin_of(self._data)]:
+    ) raises -> MatrixView[Self.T, origin_of(self._data[0])]:
         """Gets a writable view of a region of this matrix.
 
         The counterpart of `m[x, y]`, which is always read-only. The view
@@ -1280,7 +1281,9 @@ struct Matrix[T: Copyable & Deinitable](
         A negative exponent inverts first, pivoting on `|z|`.
         """
         return linamo.routines.linalg.matrix_power(
-            rebind[MatrixView[Complex[d], origin_of(self._data)]](self.view()),
+            rebind[MatrixView[Complex[d], origin_of(self._data[0])]](
+                self.view()
+            ),
             exponent,
         )
 

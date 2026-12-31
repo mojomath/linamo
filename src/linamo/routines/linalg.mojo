@@ -60,6 +60,28 @@ def transpose[
     )
 
 
+# [Mojo Miji]
+# A function that does not raise builds its result directly in the variable that
+# is assigned to. In `a = transpose(a)` that is `a`, whose elements the view
+# argument borrows, and the compiler rejects the overlap. A `Matrix` argument
+# has no origin in its type, so there the compiler makes a temporary. Hence this
+# overload, and the ones of `conj_transpose`, `logical_not`, `scalar_logical_*`
+# and `*_like`. A routine that raises does not need one.
+def transpose[T: Copyable & Deinitable, //](m: Matrix[T]) -> Matrix[T]:
+    """Returns the transpose of a matrix, so that `a = transpose(a)` compiles.
+
+    Parameters:
+        T: The type of the matrix elements.
+
+    Args:
+        m: The matrix to transpose.
+
+    Returns:
+        A new C-contiguous matrix with the rows and columns exchanged.
+    """
+    return transpose(m.view())
+
+
 # ===---------------------------------------------------------------------- ===#
 # Conjugate transpose
 # ===---------------------------------------------------------------------- ===#
@@ -134,6 +156,42 @@ def conj_transpose[
         row_stride=ncols,
         col_stride=1,
     )
+
+
+def conj_transpose[
+    T: Copyable & Deinitable, //
+](m: Matrix[T]) -> Matrix[T] where not conforms_to(T, Conjugable):
+    """Returns the conjugate transpose of a matrix, so that
+    `a = conj_transpose(a)` compiles.
+
+    Parameters:
+        T: The type of the matrix elements.
+
+    Args:
+        m: The matrix to transpose.
+
+    Returns:
+        A new C-contiguous matrix with the rows and columns exchanged.
+    """
+    return transpose(m.view())
+
+
+def conj_transpose[
+    T: Conjugable, //
+](m: Matrix[T]) -> Matrix[T] where conforms_to(T, Conjugable):
+    """Returns the conjugate transpose of a matrix, so that
+    `a = conj_transpose(a)` compiles.
+
+    Parameters:
+        T: The type of the matrix elements.
+
+    Args:
+        m: The matrix to transpose.
+
+    Returns:
+        A new C-contiguous matrix, transposed and conjugated.
+    """
+    return conj_transpose(m.view())
 
 
 def trace[

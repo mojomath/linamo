@@ -222,7 +222,7 @@ def assign[
 def view_mut[
     T: Copyable & Deinitable, //
 ](ref m: Matrix[T], x: Slice, y: Slice) raises -> MatrixView[
-    T, origin_of(m._data)
+    T, origin_of(m._data[0])
 ]:
     """Gets a writable view of a region of a matrix.
 
@@ -288,7 +288,7 @@ def view_mut[
 
 def rows_mut[
     T: Copyable & Deinitable, //, forward: Bool = True
-](ref m: Matrix[T]) -> MatrixAxisIter[T, origin_of(m._data), 0, forward]:
+](ref m: Matrix[T]) -> MatrixAxisIter[T, origin_of(m._data[0]), 0, forward]:
     """Walks the rows of a matrix, yielding each as a writable view.
 
     `m.rows()` is read-only because iteration is an implicit path. This is the
@@ -317,7 +317,7 @@ def rows_mut[
 
 def cols_mut[
     T: Copyable & Deinitable, //, forward: Bool = True
-](ref m: Matrix[T]) -> MatrixAxisIter[T, origin_of(m._data), 1, forward]:
+](ref m: Matrix[T]) -> MatrixAxisIter[T, origin_of(m._data[0]), 1, forward]:
     """Walks the columns of a matrix, yielding each as a writable view.
 
     Parameters:

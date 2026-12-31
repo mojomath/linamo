@@ -18,6 +18,12 @@ This is a list of changes for the Linamo package.
 ### 🛠 Fixed
 
 1. `svd` returned 0 for a singular value smaller than about 1e-154 times the largest (in `float64`), because the squares of the column's entries underflowed. It now returns the value.
+1. A view that was used after its matrix was reassigned read freed memory. This is now a compile error, `use of invalidated interior reference`. The same goes for row and column iterators and for references to elements.
+
+### 💔 Breaking
+
+1. Because of that check, a view can no longer be used after its matrix was passed as a `mut` argument, which includes the in-place operators, `set`, `store` and `sort_inplace`, as in `var v = a[:, :]`, `a += 1.0`, `print(v)`. Slice again after the change, or write through `a[i, j] = x` or `a.view_mut(...)`, which leave earlier views valid.
+1. For the same reason, assigning to a matrix the result of a non-raising function of its own view no longer compiles, as in `a = a[:, :] * 2.0`. Write `var t = a[:, :] * 2.0` and then `a = t^`. `a[0, 0] = a.unsafe_get(1, 1)` needs a temporary too; `a[0, 0] = a[1, 1]` does not. `a = a * 2.0`, `a = la.transpose(a)` and the other routines exported as `la.<name>` still take the matrix itself. The `scalar_*` routines that are only in `routines.math` and `routines.logic` do not: write `a = a * 2.0` for `a = scalar_mul(a, 2.0)`.
 
 ## 20261224 (v0.4.0)
 
