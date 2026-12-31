@@ -187,7 +187,7 @@ def getitem() raises:
     print("Shape:", v.nrows(), "x", v.ncols(), " size:", v.size())
     print("len(v) - the row count, matching iteration:", len(v))
 
-    # `get_unsafe` skips the bounds check; only `-D ASSERT=all` will catch a
+    # `unsafe_get` skips the bounds check; only `-D ASSERT=all` will catch a
     # bad index.
     print("v.unsafe_get(1, 1) =", v.unsafe_get(1, 1))
 
@@ -358,7 +358,7 @@ def setitem_regions() raises:
     w.set(Slice(3, 6), Slice(3, 6), 2)
     print("w.set(3:6, 3:6, 2):\n", m)
 
-    # `assign` copies a whole block in. The shapes must match exactly - there
+    # `set` copies a whole block in. The shapes must match exactly - there
     # is no broadcasting.
     var block = la.matrix[Int64]([[8, 9], [9, 8]])
     w.set(Slice(0, 2), Slice(4, 6), block)

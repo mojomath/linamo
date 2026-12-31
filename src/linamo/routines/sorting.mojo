@@ -33,14 +33,9 @@ never take this path.
 
 from std.builtin.sort import sort as _sort_list
 
-from linamo.errors import ValueError
+from linamo.routines.functional import check_axis, lane_count, lane_view
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
-
-
-def _check_axis(axis: Int, function: String) raises:
-    if axis != 0 and axis != 1:
-        raise ValueError(function=function, message="Axis must be 0 or 1.")
 
 
 def _sort_lane[T: Copyable & Deinitable & Comparable](mut lane: List[T]):
@@ -76,7 +71,7 @@ def _goes_after[T: Comparable](a: T, b: T) -> Bool:
 
 def sort[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
     """Returns a copy with each lane sorted ascending, NaNs last.
 
     Parameters:
@@ -84,7 +79,7 @@ def sort[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to sort.
+        a: The matrix or view to sort.
         axis: The dimension to sort along. 0 sorts each column, 1 sorts each
             row.
 
@@ -94,41 +89,16 @@ def sort[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    _check_axis(axis, "sort(m, axis)")
+    check_axis(axis, "sort(a, axis)")
 
-    # Every lane is sorted first and the result is laid down afterwards, in
-    # buffer order. Writing each lane into a pre-sized result as it is
-    # finished would scatter into storage that, for an element type owning a
-    # heap allocation, has nothing valid in it yet.
-    var lanes = List[List[T]]()
-    if axis == 0:
-        for j in range(m.ncols()):
-            var lane = List[T](capacity=m.nrows())
-            for i in range(m.nrows()):
-                lane.append(m[i, j].copy())
-            _sort_lane(lane)
-            lanes.append(lane^)
-    else:
-        for i in range(m.nrows()):
-            var lane = List[T](capacity=m.ncols())
-            for j in range(m.ncols()):
-                lane.append(m[i, j].copy())
-            _sort_lane(lane)
-            lanes.append(lane^)
-
-    var buffer = List[T](capacity=m.nrows() * m.ncols())
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            if axis == 0:
-                buffer.append(lanes[j][i].copy())
-            else:
-                buffer.append(lanes[i][j].copy())
-    return Matrix[T](buffer^, m.nrows(), m.ncols(), m.ncols(), 1)
+    var result = a.to_matrix()
+    sort_inplace(result, axis)
+    return result^
 
 
 def sort_inplace[
     T: Copyable & Deinitable & Comparable, //
-](mut m: Matrix[T], axis: Int) raises:
+](mut a: Matrix[T], axis: Int) raises:
     """Sorts each lane of a matrix ascending, in place, NaNs last.
 
     The matrix keeps its own strides, so a column-major or transposed matrix is
@@ -139,36 +109,45 @@ def sort_inplace[
         T: The type of the matrix elements.
 
     Args:
-        m: The matrix to sort. Modified in place.
+        a: The matrix to sort. Modified in place.
         axis: The dimension to sort along. 0 sorts each column, 1 sorts each
             row.
 
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    _check_axis(axis, "sort_inplace(m, axis)")
+    sort_inplace(a.view_mut(), axis)
 
-    if axis == 0:
-        for j in range(m.ncols()):
-            var lane = List[T](capacity=m.nrows())
-            for i in range(m.nrows()):
-                lane.append(m[i, j].copy())
-            _sort_lane(lane)
-            for i in range(m.nrows()):
-                m[i, j] = lane[i].copy()
-    else:
-        for i in range(m.nrows()):
-            var lane = List[T](capacity=m.ncols())
-            for j in range(m.ncols()):
-                lane.append(m[i, j].copy())
-            _sort_lane(lane)
-            for j in range(m.ncols()):
-                m[i, j] = lane[j].copy()
+
+def sort_inplace[
+    T: Copyable & Deinitable & Comparable, o: Origin[mut=True], //
+](a: MatrixView[T, o], axis: Int) raises:
+    """Sorts each lane of a writable view ascending, in place, NaNs last.
+
+    Parameters:
+        T: The type of the matrix elements.
+        o: The origin of the view.
+
+    Args:
+        a: The writable view to sort, as `A.view_mut()` returns.
+        axis: The dimension to sort along. 0 sorts each column, 1 sorts each
+            row.
+
+    Raises:
+        ValueError: If `axis` is neither 0 nor 1.
+    """
+    check_axis(axis, "sort_inplace(a, axis)")
+
+    for k in range(lane_count(a, axis)):
+        var lane = lane_view(a, axis, k)
+        var elements = lane.to_matrix()
+        _sort_lane(elements._data)
+        lane.set(elements)
 
 
 def argsort[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
     """Returns the indices that would sort each lane ascending, NaNs last.
 
     Ties keep their original relative order, and so do NaNs, so the result is
@@ -179,7 +158,7 @@ def argsort[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to sort.
+        a: The matrix or view to sort.
         axis: The dimension to sort along. 0 sorts each column, 1 sorts each
             row.
 
@@ -189,50 +168,27 @@ def argsort[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    _check_axis(axis, "argsort(m, axis)")
-    var result = Matrix[Scalar[DType.int64]](m.nrows(), m.ncols(), m.ncols(), 1)
+    check_axis(axis, "argsort(a, axis)")
+    var result = Matrix[Scalar[DType.int64]](a.nrows(), a.ncols(), a.ncols(), 1)
 
-    if axis == 0:
-        for j in range(m.ncols()):
-            var order = _stable_order(m, j, 0)
-            for i in range(m.nrows()):
-                result._data[i * m.ncols() + j] = Int64(order[i])
-    else:
-        for i in range(m.nrows()):
-            var order = _stable_order(m, i, 1)
-            for j in range(m.ncols()):
-                result._data[i * m.ncols() + j] = Int64(order[j])
-
+    var n = a.ncols()
+    for k in range(lane_count(a, axis)):
+        var order = _stable_order(lane_view(a, axis, k).to_matrix()._data)
+        for i in range(len(order)):
+            result._data[i * n + k if axis == 0 else k * n + i] = Int64(
+                order[i]
+            )
     return result^
 
 
 def _stable_order[
-    T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], lane: Int, axis: Int) -> List[Int]:
-    """Returns the stable ascending permutation of one lane.
+    T: Copyable & Deinitable & Comparable, //
+](values: List[T]) -> List[Int]:
+    """Returns the stable ascending permutation of `values`, NaN last."""
+    var order = List(range(len(values)))
 
-    Insertion sort on the index list. The lane is already gathered by index
-    rather than by value, so a comparison sort that moves indices is the
-    natural shape; insertion sort is chosen because it is stable by
-    construction and needs no side buffer. Lanes are a single matrix dimension,
-    so this is quadratic in one dimension only - revisit in Phase 10 if a
-    profile ever says it matters.
-    """
-    var n = m.nrows() if axis == 0 else m.ncols()
-    var order = List[Int](capacity=n)
+    def before(a: Int, b: Int) {imm values} -> Bool:
+        return _goes_after(values[b], values[a])
 
-    for k in range(n):
-        var value = m[k, lane].copy() if axis == 0 else m[lane, k].copy()
-        var pos = len(order)
-        while pos > 0:
-            var prev = order[pos - 1]
-            var prev_value = (
-                m[prev, lane].copy() if axis == 0 else m[lane, prev].copy()
-            )
-            if _goes_after(prev_value, value):
-                pos -= 1
-            else:
-                break
-        order.insert(pos, k)
-
+    _sort_list[stable=True](order, before)
     return order^

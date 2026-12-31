@@ -87,9 +87,9 @@ def _ravel(row: Int, col: Int, nrows: Int, ncols: Int, c_order: Bool) -> Int:
 
 
 def reshape[
-    T: Copyable & Deinitable, origin: Origin, //
+    T: Copyable & Deinitable, //
 ](
-    a: MatrixView[T, origin],
+    a: MatrixView[T, _],
     nrows: Int,
     ncols: Int,
     order: String = "C",
@@ -107,7 +107,6 @@ def reshape[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view to reshape.
@@ -141,16 +140,18 @@ def reshape[
 
     var c_order = order == "C"
     var data = List[T](capacity=size)
-    for p in range(size):
-        # `p` walks the result buffer, which is C-contiguous, so it names the
-        # destination cell directly; that cell's position in `order` is what
-        # picks the source element.
-        var k = _ravel(p // ncols, p % ncols, nrows, ncols, c_order)
-        var src_row, src_col = _unravel(k, a.nrows(), a.ncols(), c_order)
-        data.append(a[src_row, src_col].copy())
-    return Matrix[T](
-        buffer=data^, nrows=nrows, ncols=ncols, row_stride=ncols, col_stride=1
-    )
+    if c_order:
+        # Both sides are read in row-major order: a plain copy.
+        for i in range(a.nrows()):
+            for j in range(a.ncols()):
+                data.append(a[i, j].copy())
+    else:
+        # `p` walks the result buffer, which is C-contiguous.
+        for p in range(size):
+            var k = _ravel(p // ncols, p % ncols, nrows, ncols, False)
+            var src_row, src_col = _unravel(k, a.nrows(), a.ncols(), False)
+            data.append(a[src_row, src_col].copy())
+    return Matrix[T](data^, nrows, ncols)
 
 
 def reshape_view[
@@ -235,8 +236,8 @@ def reshape_view[
 
 
 def flatten[
-    T: Copyable & Deinitable, origin: Origin, //
-](a: MatrixView[T, origin], order: String = "C") raises -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _], order: String = "C") raises -> Matrix[T]:
     """Returns the elements of `a` as a new `1 x size` matrix.
 
     The row is filled in `order`: "C" reads `a` row by row, "F" column by
@@ -244,7 +245,6 @@ def flatten[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view to flatten.
@@ -261,27 +261,19 @@ def flatten[
 
 
 def resize[
-    dtype: DType, origin: Origin, //
-](
-    a: MatrixView[Scalar[dtype], origin], nrows: Int, ncols: Int
-) raises -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], nrows: Int, ncols: Int) raises -> Matrix[
+    Scalar[dtype]
+]:
     """Returns a new matrix of the given shape, truncating or zero-padding.
 
     Elements are taken from `a` in C order and laid down in C order. If the new
     shape holds fewer elements the tail is dropped; if it holds more, the extra
-    elements are zero. This is what `numpy.ndarray.resize` does, minus the
-    mutation.
-
-    Unlike NuMojo's `Matrix.resize`, this cannot act in place. Growing an
-    owning matrix would mean reallocating its `List`, which invalidates the
-    `Span` inside every live view of it. The buffer of an existing matrix is fixed at construction; use the returned
-    matrix instead, `a = resize(a, m, n)` if the old one is not needed. That
-    assignment frees the old buffer, so the compiler rejects any later use of a
-    view of `a` taken before it.
+    elements are zero. `numpy.ndarray.resize` does the same, but in place. Write
+    `a = resize(a, m, n)` if the old matrix is not needed.
 
     Parameters:
         dtype: The data type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view to resize.
@@ -309,9 +301,7 @@ def resize[
         data[k] = a[k // a.ncols(), k % a.ncols()]
     for k in range(kept, size):
         data[k] = 0
-    return Matrix[Scalar[dtype]](
-        buffer=data^, nrows=nrows, ncols=ncols, row_stride=ncols, col_stride=1
-    )
+    return Matrix[Scalar[dtype]](data^, nrows, ncols)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -320,8 +310,8 @@ def resize[
 
 
 def contiguous[
-    T: Copyable & Deinitable, origin: Origin, //
-](a: MatrixView[T, origin], order: String = "C") raises -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _], order: String = "C") raises -> Matrix[T]:
     """Returns a dense copy of `a` in the requested memory layout.
 
     The shape and the element at every `(i, j)` are unchanged; only where the
@@ -335,7 +325,6 @@ def contiguous[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view to copy.
@@ -367,8 +356,8 @@ def contiguous[
 
 
 def reorder_layout[
-    T: Copyable & Deinitable, origin: Origin, //
-](a: MatrixView[T, origin]) raises -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _]) raises -> Matrix[T]:
     """Returns a copy of `a` in the opposite memory layout.
 
     C-contiguous in, F-contiguous out, and the other way round. The shape and
@@ -377,7 +366,6 @@ def reorder_layout[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view to copy. Must be C- or F-contiguous.
@@ -497,11 +485,10 @@ def broadcast_to[
 
 def astype[
     dtype: DType,
-    origin: Origin,
     target: DType,
     //,
     Target: Copyable & Deinitable,
-](a: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[target]] where (
+](a: MatrixView[Scalar[dtype], _]) raises -> Matrix[Scalar[target]] where (
     Target == Scalar[target]
 ):
     """Returns a C-contiguous copy of `a` with its elements cast to `target`.
@@ -511,7 +498,6 @@ def astype[
 
     Parameters:
         dtype: The data type of the input elements.
-        origin: The origin of the input view.
         target: The dtype behind `Target`, deduced rather than written.
         Target: The type of the result elements.
 
@@ -527,6 +513,4 @@ def astype[
     for i in range(nrows):
         for j in range(ncols):
             data[i * ncols + j] = a[i, j].cast[target]()
-    return Matrix[Scalar[target]](
-        buffer=data^, nrows=nrows, ncols=ncols, row_stride=ncols, col_stride=1
-    )
+    return Matrix[Scalar[target]](data^, nrows, ncols)

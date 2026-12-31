@@ -320,7 +320,6 @@ linamo
 │   │   ├── numpy_interop.mojo   # from_numpy, to_numpy
 │   │   └── linalg.mojo          # transpose, trace, lu, cholesky, qr, det, solve, solve_lu, inv, lstsq, svd, norm, issymmetric, cond, matrix_rank, pinv
 │   ├── traits/
-│   │   ├── matrix_like.mojo     # MatrixLike trait
 │   │   └── conjugable.mojo      # Conjugable trait, behind conj_transpose
 │   └── utils/
 │       ├── element.mojo         # compile-time facts about an element type

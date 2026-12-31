@@ -18,11 +18,14 @@ from linamo.types.static_matrix import StaticMatrix
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 from linamo.routines.functional import (
-    apply_along_axis,
+    check_axis,
     check_same_shape,
-    fold,
+    fold_axis,
+    fold_simd,
+    lanes_to_matrix,
 )
 from linamo.utils.indexing import get_offset
+from linamo.utils.kernels import add_scaled, dot
 
 # [Mojo Miji]
 # The routines below take `MatrixView` operands and nothing else: one signature
@@ -31,7 +34,7 @@ from linamo.utils.indexing import get_offset
 # `types/matrix_view.mojo`), so `add(a, b)` compiles whichever of the two types
 # each operand happens to be, and the conversion is an O(1) metadata copy.
 #
-# A trait bound cannot do this job. `def add[M: MatrixLike](a: M, b: M)` fails
+# A trait bound cannot do this job. `def add[M: SomeTrait](a: M, b: M)` fails
 # for a reason deeper than the missing parameterised traits: converting `M` to
 # a view has to yield a type whose `origin` parameter depends on the *borrow of
 # the argument*, and no trait method can name that. An implicit constructor
@@ -148,33 +151,30 @@ def matmul[
 # This avoids duplicating the implementation for every Matrix/View combination.
 
 
-# --------------------------------------------------------------------------- #
-# Matmul tuning constants
-# --------------------------------------------------------------------------- #
-# `vectorize[w]` hands the kernel `w` elements per call. Once `w` is wider than
-# a physical vector register the compiler lowers the wide `SIMD` value into
-# several registers, so `w` is an unroll factor counted in registers, not a
-# hardware width. The optimum is therefore a fixed register count rather than
-# a fixed element count, which is why it cannot be one literal shared by every
-# dtype: on a 128-bit vector unit throughput peaks at 32 elements for float64,
-# 64 for float32 and 128 for float16. `_MATMUL_UNROLL_REGISTERS` registers
-# in all three cases. Below that count the pipeline is underfed; above it the
-# kernel spills to the stack, which costs more than the unrolling saves.
-comptime _VECTOR_REGISTERS = 32 if (
-    CompilationTarget.has_neon() or CompilationTarget.has_avx512f()
-) else 16
-"""Architectural vector registers: 32 under NEON and AVX-512, 16 under SSE/AVX2.
-"""
-
-comptime _MATMUL_UNROLL_REGISTERS = _VECTOR_REGISTERS // 2
-"""Registers the unrolled body may fill.
-
-Each FMA keeps two vectors live, the accumulator and the `B` operand, so the
-unroll saturates the register file at half its size.
-"""
-
 # Rows (or columns) a worker must own before spawning it pays for itself.
 comptime _MATMUL_ITEMS_PER_WORKER = 24
+
+
+def _check_inner_dimensions(a: MatrixView, b: MatrixView) raises:
+    """Raises unless `a @ b` is defined."""
+    if a.ncols() != b.nrows():
+        raise ValueError(
+            function="matmul()",
+            message=String(
+                "Cannot multiply a ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                " matrix by a ",
+                b.nrows(),
+                "x",
+                b.ncols(),
+                (
+                    " one: the columns of the first and the rows of the second"
+                    " must match."
+                ),
+            ),
+        )
 
 
 def _matmul_workers(items: Int) -> Int:
@@ -201,6 +201,16 @@ def _matmul_workers(items: Int) -> Int:
     if workers > cap:
         workers = cap
     return workers
+
+
+def _for_each[F: def(Int) -> None, //](body: F, n: Int):
+    """Calls `body(i)` for `i` from 0 to `n - 1`, in parallel if it pays."""
+    var workers = _matmul_workers(n)
+    if workers > 1:
+        parallelize(body, n, workers)
+    else:
+        for i in range(n):
+            body(i)
 
 
 # --------------------------------------------------------------------------- #
@@ -232,7 +242,7 @@ comptime _CBLAS_ROW_MAJOR = Int32(101)
 comptime _CBLAS_NO_TRANS = Int32(111)
 comptime _CBLAS_TRANS = Int32(112)
 
-comptime _ACCELERATE_MIN_WORK = 8 * 8 * 8
+comptime _ACCELERATE_MIN_WORK = 14 * 14 * 14
 """`M * N * K` below which the call costs more than the arithmetic."""
 
 
@@ -270,21 +280,21 @@ def _open_blas() raises -> OwnedDLHandle:
 
 
 def _dense_rows[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) -> List[Scalar[dtype]]:
-    """Copies `view` into a new row-major buffer with no padding."""
-    var out = List[Scalar[dtype]](capacity=view.nrows() * view.ncols())
-    for i in range(view.nrows()):
-        for j in range(view.ncols()):
-            out.append(view[i, j])
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) -> List[Scalar[dtype]]:
+    """Copies `a` into a new row-major buffer with no padding."""
+    var out = List[Scalar[dtype]](capacity=a.nrows() * a.ncols())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            out.append(a[i, j])
     return out^
 
 
 def _matmul_accelerate[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
     mut result: Matrix[Scalar[dtype]],
 ) -> Bool:
     """Writes `a @ b` into the C-contiguous `result` through Accelerate.
@@ -356,10 +366,10 @@ def _matmul_accelerate[
 
 
 def _matmul_view_simd[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //, use_blas: Bool = True
+    dtype: DType, //, use_blas: Bool = True
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
     """Core matrix multiplication on MatrixView operands.
 
@@ -388,26 +398,8 @@ def _matmul_view_simd[
 
     The result is always a freshly allocated, C-contiguous Matrix.
     """
-    comptime simd_w = _MATMUL_UNROLL_REGISTERS * simd_width_of[dtype]()
 
-    if a.ncols() != b.nrows():
-        raise ValueError(
-            function="matmul()",
-            message=String(
-                "Cannot multiply a ",
-                a.nrows(),
-                "x",
-                a.ncols(),
-                " matrix by a ",
-                b.nrows(),
-                "x",
-                b.ncols(),
-                (
-                    " one: the columns of the first and the rows of the second"
-                    " must match."
-                ),
-            ),
-        )
+    _check_inner_dimensions(a, b)
 
     var M = a.nrows()
     var N = b.ncols()
@@ -416,7 +408,26 @@ def _matmul_view_simd[
     # Result is always C-contiguous (row-major).
     var result = Matrix[Scalar[dtype]](M, N, N, 1)
 
-    comptime if use_blas and _uses_accelerate[dtype]():
+    # A matrix times a vector: one dot product for each row of A. Accelerate is
+    # faster only for a large matrix.
+    comptime blas = use_blas and _uses_accelerate[dtype]()
+    if (
+        N == 1
+        and (not blas or M * K < 8192)
+        and a.is_row_contiguous()
+        and b.is_col_contiguous()
+    ):
+        for i in range(M):
+            result._data[i] = dot(
+                a._data.unsafe_ptr().unsafe_offset(
+                    a.offset() + i * a.row_stride()
+                ),
+                b._data.unsafe_ptr().unsafe_offset(b.offset()),
+                K,
+            )
+        return result^
+
+    comptime if blas:
         if _matmul_accelerate(a, b, result):
             return result^
 
@@ -452,42 +463,15 @@ def _matmul_view_simd[
             imm K,
         }:
             for k in range(K):
-                # [Mojo Miji]
-                # Broadcast A[i,k] (scalar) and SIMD-multiply with row k of B,
-                # accumulating into row i of result.
-                def vec_col_broadcast[
-                    w: Int
-                ](j: Int) {
-                    mut result,
-                    imm a_ptr,
-                    imm b_ptr,
-                    imm a_off,
-                    imm b_off,
-                    imm a_rs,
-                    imm a_cs,
-                    imm b_rs,
-                    imm N,
-                    imm i,
-                    imm k,
-                }:
-                    var r_idx = i * N + j
-                    result._data.unsafe_ptr().unsafe_store[width=w](
-                        r_idx,
-                        result._data.unsafe_ptr().unsafe_load[width=w](r_idx)
-                        + a_ptr.unsafe_load[width=1](
-                            a_off + i * a_rs + k * a_cs
-                        )
-                        * b_ptr.unsafe_load[width=w](b_off + k * b_rs + j),
-                    )
+                # Add A[i, k] times row k of B to row i of the result.
+                add_scaled(
+                    result._data.unsafe_ptr().unsafe_offset(i * N),
+                    a_ptr.unsafe_load(a_off + i * a_rs + k * a_cs),
+                    b_ptr.unsafe_offset(b_off + k * b_rs),
+                    N,
+                )
 
-                vectorize[simd_w](N, vec_col_broadcast)
-
-        var workers = _matmul_workers(M)
-        if workers > 1:
-            parallelize(process_row_broadcast, M, workers)
-        else:
-            for i in range(M):
-                process_row_broadcast(i)
+        _for_each(process_row_broadcast, M)
 
     # ---------------------------------------------------------------------- #
     # Path 2: A row-contiguous, B column-contiguous  (C × F)
@@ -510,37 +494,13 @@ def _matmul_view_simd[
             imm K,
         }:
             for j in range(N):
-                var dot_sum: Scalar[dtype] = 0
-
-                def vec_k_dot[
-                    w: Int
-                ](k: Int) {
-                    mut dot_sum,
-                    imm a_ptr,
-                    imm b_ptr,
-                    imm a_off,
-                    imm b_off,
-                    imm a_rs,
-                    imm b_cs,
-                    imm i,
-                    imm j,
-                }:
-                    dot_sum += (
-                        a_ptr.unsafe_load[width=w](a_off + i * a_rs + k)
-                        * b_ptr.unsafe_load[width=w](b_off + j * b_cs + k)
-                    ).reduce_add()
-
-                vectorize[simd_w](K, vec_k_dot)
-                result._data.unsafe_ptr().unsafe_store[width=1](
-                    i * N + j, dot_sum
+                result._data[i * N + j] = dot(
+                    a_ptr.unsafe_offset(a_off + i * a_rs),
+                    b_ptr.unsafe_offset(b_off + j * b_cs),
+                    K,
                 )
 
-        var workers = _matmul_workers(M)
-        if workers > 1:
-            parallelize(process_row_dot, M, workers)
-        else:
-            for i in range(M):
-                process_row_dot(i)
+        _for_each(process_row_dot, M)
 
     # ---------------------------------------------------------------------- #
     # Path 3: A column-contiguous  (covers F × F, F × weird)
@@ -574,24 +534,9 @@ def _matmul_view_simd[
                     b_off + k * b_rs + j * b_cs
                 )
 
-                def vec_row_accumulate[
-                    w: Int
-                ](i: Int) {
-                    imm temp_ptr,
-                    imm a_ptr,
-                    imm a_off,
-                    imm a_cs,
-                    imm b_kj,
-                    imm k,
-                }:
-                    temp_ptr.unsafe_store[width=w](
-                        i,
-                        temp_ptr.unsafe_load[width=w](i)
-                        + a_ptr.unsafe_load[width=w](a_off + k * a_cs + i)
-                        * b_kj,
-                    )
-
-                vectorize[simd_w](M, vec_row_accumulate)
+                add_scaled(
+                    temp_ptr, b_kj, a_ptr.unsafe_offset(a_off + k * a_cs), M
+                )
 
             # Scatter temp column into result's column j.
             for i in range(M):
@@ -610,12 +555,7 @@ def _matmul_view_simd[
             # to keep it alive; this line says so rather than relying on it.
             _ = temp^
 
-        var workers = _matmul_workers(N)
-        if workers > 1:
-            parallelize(process_col_accumulate, N, workers)
-        else:
-            for j in range(N):
-                process_col_accumulate(j)
+        _for_each(process_col_accumulate, N)
 
     # ---------------------------------------------------------------------- #
     # Path 4: General fallback – any memory layout
@@ -646,12 +586,7 @@ def _matmul_view_simd[
                     )
                 result._data.unsafe_ptr().unsafe_store[width=1](i * N + j, sum)
 
-        var workers = _matmul_workers(M)
-        if workers > 1:
-            parallelize(process_row_general, M, workers)
-        else:
-            for i in range(M):
-                process_row_general(i)
+        _for_each(process_row_general, M)
 
     return result^
 
@@ -662,10 +597,10 @@ def _matmul_view_simd[
 
 
 def matmul[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
     """Performs matrix multiplication.
 
@@ -718,13 +653,11 @@ def matmul[
 def _elementwise_view[
     dtype: DType,
     out: DType,
-    origin_a: Origin,
-    origin_b: Origin,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[out],
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[out]]:
     """Core element-wise binary operation on two MatrixView operands.
 
@@ -743,7 +676,9 @@ def _elementwise_view[
     if a.is_c_contiguous() and b.is_c_contiguous():
         # Fast SIMD path: both operands are dense row-major, so we can do a
         # single linear pass with vectorized loads/stores.
-        comptime simd_w = simd_width_of[dtype]()
+        comptime simd_w = (8 if out == DType.bool else 1) * simd_width_of[
+            dtype
+        ]()
         var a_ptr = a._data.unsafe_ptr()
         var b_ptr = b._data.unsafe_ptr()
         var a_off = a.offset()
@@ -778,12 +713,9 @@ def _elementwise_view[
 def _scalar_elementwise_view[
     dtype: DType,
     out: DType,
-    origin: Origin,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[out],
-](mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) -> Matrix[
-    Scalar[out]
-]:
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) -> Matrix[Scalar[out]]:
     """Core scalar–matrix element-wise operation on a MatrixView operand.
 
     When the operand is C-contiguous, a SIMD-vectorised fast path is taken.
@@ -791,21 +723,23 @@ def _scalar_elementwise_view[
 
     The result is always a freshly allocated, C-contiguous Matrix.
     """
-    var M = mat.nrows()
-    var N = mat.ncols()
+    var M = a.nrows()
+    var N = a.ncols()
     var total = M * N
     var result = Matrix[Scalar[out]](M, N, N, 1)
 
-    if mat.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
-        var m_ptr = mat._data.unsafe_ptr()
-        var m_off = mat.offset()
+    if a.is_c_contiguous():
+        comptime simd_w = (8 if out == DType.bool else 1) * simd_width_of[
+            dtype
+        ]()
+        var m_ptr = a._data.unsafe_ptr()
+        var m_off = a.offset()
 
         def vec_scalar[
             w: Int
-        ](idx: Int) {mut result, imm m_ptr, imm m_off, imm scalar,}:
+        ](idx: Int) {mut result, imm m_ptr, imm m_off, imm b,}:
             var m_chunk = m_ptr.unsafe_load[width=w](m_off + idx)
-            var s_chunk = SIMD[dtype, w](scalar)
+            var s_chunk = SIMD[dtype, w](b)
             var res = SIMD[out, w]()
 
             comptime for lane in range(w):
@@ -816,7 +750,7 @@ def _scalar_elementwise_view[
     else:
         for i in range(M):
             for j in range(N):
-                result._data[i * N + j] = func(mat[i, j], scalar)
+                result._data[i * N + j] = func(a[i, j], b)
 
     return result^
 
@@ -835,12 +769,23 @@ def _scalar_elementwise_view[
 
 
 def add[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise addition of two matrices or views."""
+    """Element-wise addition of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a + b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__add__](a, b)
 
 
@@ -850,12 +795,23 @@ def add[
 
 
 def sub[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise subtraction of two matrices or views."""
+    """Element-wise subtraction of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a - b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__sub__](a, b)
 
 
@@ -865,12 +821,23 @@ def sub[
 
 
 def mul[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise multiplication of two matrices or views."""
+    """Element-wise multiplication of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a * b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__mul__](a, b)
 
 
@@ -880,12 +847,23 @@ def mul[
 
 
 def div[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise division of two matrices or views."""
+    """Element-wise division of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a / b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__truediv__](a, b)
 
 
@@ -896,39 +874,71 @@ def div[
 
 
 def add[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Adds a scalar to every element of a matrix or view."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__add__](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Adds a scalar to every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a + b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__add__](a, b)
 
 
 def sub[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Subtracts a scalar from every element of a matrix or view."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__sub__](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Subtracts a scalar from every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a - b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__sub__](a, b)
 
 
 def mul[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Multiplies every element of a matrix view by a scalar."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__mul__](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Multiplies every element of a matrix view by a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a * b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__mul__](a, b)
 
 
 def div[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Divides every element of a matrix view by a scalar."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__truediv__](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Divides every element of a matrix view by a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a / b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__truediv__](a, b)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -987,7 +997,7 @@ def _scalar_elementwise_inplace[
     origin: Origin,
     //,
     func: def(Scalar[dtype], Scalar[dtype]) thin -> Scalar[dtype],
-](a: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]) where origin.mut:
+](a: MatrixView[Scalar[dtype], origin], b: Scalar[dtype]) where origin.mut:
     """Applies `a[i, j] = func(a[i, j], scalar)` to every element."""
     var M = a.nrows()
     var N = a.ncols()
@@ -996,12 +1006,12 @@ def _scalar_elementwise_inplace[
     if a.is_c_contiguous():
         comptime simd_w = simd_width_of[dtype]()
 
-        def vec_scalar[w: Int](idx: Int) {imm a_ptr, imm scalar}:
+        def vec_scalar[w: Int](idx: Int) {imm a_ptr, imm b}:
             var chunk = a_ptr.unsafe_load[width=w](idx)
             var res = SIMD[dtype, w](0)
 
             comptime for lane in range(w):
-                res[lane] = func(chunk[lane], scalar)
+                res[lane] = func(chunk[lane], b)
             a_ptr.unsafe_store[width=w](idx, res)
 
         vectorize[simd_w](M * N, vec_scalar)
@@ -1009,9 +1019,7 @@ def _scalar_elementwise_inplace[
         for i in range(M):
             for j in range(N):
                 var idx = get_offset(i, j, a.row_stride(), a.col_stride())
-                a_ptr.unsafe_offset(idx)[] = func(
-                    a_ptr.unsafe_offset(idx)[], scalar
-                )
+                a_ptr.unsafe_offset(idx)[] = func(a_ptr.unsafe_offset(idx)[], b)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -1033,11 +1041,23 @@ def _rdiv_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
     return b / a
 
 
+def neg[
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[Scalar[dtype]]:
+    """Negates every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+
+    Returns:
+        A new matrix with `-a` for every element.
+    """
+    return _rsub(a, Scalar[dtype](0))
+
+
 # ===---------------------------------------------------------------------- ===#
 # Element-wise floordiv, mod, pow
 # ===---------------------------------------------------------------------- ===#
-# Same 4-overload shape as add/sub/mul/div above: view×view, mat×mat,
-# mat×view, view×mat, all delegating to `_elementwise_view`.
 
 
 # --------------------------------------------------------------------------- #
@@ -1045,20 +1065,24 @@ def _rdiv_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
 # --------------------------------------------------------------------------- #
 
 
-def neg[
-    dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
-    """Negates every element of a matrix or view."""
-    return _rsub(a, Scalar[dtype](0))
-
-
 def floordiv[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise floor division of two matrices or views."""
+    """Element-wise floor division of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a // b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__floordiv__](a, b)
 
 
@@ -1068,12 +1092,23 @@ def floordiv[
 
 
 def mod[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
-    """Element-wise modulo of two matrices or views."""
+    """Element-wise modulo of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a % b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[func=Scalar[dtype].__mod__](a, b)
 
 
@@ -1098,12 +1133,19 @@ def _raise_negative_integer_power(function: String) raises:
 
 
 def pow[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
     """Element-wise exponentiation of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a ** b` for every element.
 
     Raises:
         ValueError: If the shapes differ, or if the element type is an integer
@@ -1124,114 +1166,118 @@ def pow[
 
 
 def floordiv[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Floor-divides every element of a matrix view by a scalar."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__floordiv__](
-        mat, scalar
-    )
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Floor-divides every element of a matrix view by a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a // b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__floordiv__](a, b)
 
 
 def mod[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Takes every element of a matrix view modulo a scalar."""
-    return _scalar_elementwise_view[func=Scalar[dtype].__mod__](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Takes every element of a matrix view modulo a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a % b` for every element.
+    """
+    return _scalar_elementwise_view[func=Scalar[dtype].__mod__](a, b)
 
 
 def pow[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises -> Matrix[
+    Scalar[dtype]
+]:
     """Raises every element of a matrix view to a scalar power.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a ** b` for every element.
 
     Raises:
         ValueError: If the element type is an integer and the power is
             negative.
     """
     comptime if dtype.is_integral() and dtype.is_signed():
-        if scalar < 0:
+        if b < 0:
             _raise_negative_integer_power("pow()")
-    return _scalar_elementwise_view[func=Scalar[dtype].__pow__](mat, scalar)
+    if b == 2:
+        return mul(a.as_imm(), a.as_imm())
+    return _scalar_elementwise_view[func=Scalar[dtype].__pow__](a, b)
 
 
 def _rsub[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Subtracts every element of a matrix view from a scalar (`scalar - mat`).
-    """
-    return _scalar_elementwise_view[func=_rsub_op[dtype]](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Subtracts every element of a matrix view from a scalar (`b - a`)."""
+    return _scalar_elementwise_view[func=_rsub_op[dtype]](a, b)
 
 
 def _rdiv[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[dtype]]:
-    """Divides a scalar by every element of a matrix view (`scalar / mat`)."""
-    return _scalar_elementwise_view[func=_rdiv_op[dtype]](mat, scalar)
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[dtype]
+]:
+    """Divides a scalar by every element of a matrix view (`b / a`)."""
+    return _scalar_elementwise_view[func=_rdiv_op[dtype]](a, b)
 
 
 # ===---------------------------------------------------------------------- ===#
 # Multiplicative and extremal reductions
 # ===---------------------------------------------------------------------- ===#
-# `prod`, `min` and `max` are the same walk as `sum` in `routines/statistics
-# .mojo` with a different accumulator, so they go through the same two pieces:
-# `fold` for the whole matrix, `apply_along_axis` for one lane at a time.
-#
-# `min` and `max` seed the accumulator with the first element rather than with
-# a sentinel, so they work for any dtype without needing to know its bounds,
-# and they raise on an empty operand instead of returning a value that no
-# element justifies.
+# `prod`, `min` and `max` are the same walk as `sum` in
+# `routines/statistics.mojo` with another kernel. `min` and `max` raise on an
+# empty operand instead of returning a value that no element justifies.
 #
 # A NaN wins, as in NumPy. Here `a` is the result so far and `b` is the next
-# element. Every comparison with a NaN is false, so the old `a if a < b else b`
-# always returned `b` when a NaN was involved: a NaN in `b` was kept, but a NaN
-# in `a` was replaced by the next element. So `min([1, 3, nan])` gave NaN while
-# `min([nan, 1, 3])` gave 1. The added `a != a` keeps a NaN in `a`: only a NaN
+# element. Every comparison with a NaN is false, so `a if a < b else b` alone
+# returns `b` when a NaN is involved: it keeps a NaN in `b`, but replaces a NaN
+# in `a` by the next element. The test `a != a` keeps a NaN in `a`: only a NaN
 # is unequal to itself, so for an integer dtype the test is always false.
 
 
-def _mul_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
+def _mul_op[
+    dtype: DType, w: Int
+](a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
     return a * b
 
 
-def _min_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
-    return a if a < b or a != a else b
+def _min_op[
+    dtype: DType, w: Int
+](a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
+    return (a.lt(b) | a.ne(a)).select(a, b)
 
 
-def _max_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
-    return a if a > b or a != a else b
-
-
-def _prod_lane[
-    dtype: DType, origin: Origin[mut=False]
-](v: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
-    return fold[func=_mul_op[dtype]](v, Scalar[dtype](1))
-
-
-def _min_lane[
-    dtype: DType, origin: Origin[mut=False]
-](v: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
-    return fold[func=_min_op[dtype]](v, v[0, 0])
-
-
-def _max_lane[
-    dtype: DType, origin: Origin[mut=False]
-](v: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
-    return fold[func=_max_op[dtype]](v, v[0, 0])
+def _max_op[
+    dtype: DType, w: Int
+](a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
+    return (a.gt(b) | a.ne(a)).select(a, b)
 
 
 def prod[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
+](a: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
     """Multiplies every element of a matrix or view.
 
     Parameters:
@@ -1239,17 +1285,17 @@ def prod[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
 
     Returns:
         The product of all elements, or one if the operand is empty.
     """
-    return _prod_lane(m)
+    return fold_simd[func=_mul_op[dtype, ...]](a, Scalar[dtype](1))
 
 
 def prod[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Multiplies along one axis.
@@ -1259,7 +1305,7 @@ def prod[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -1269,16 +1315,15 @@ def prod[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis == 0:
-        return apply_along_axis[axis=0, func=_prod_lane[dtype, origin]](m)
-    elif axis == 1:
-        return apply_along_axis[axis=1, func=_prod_lane[dtype, origin]](m)
-    raise ValueError(function="prod(m, axis)", message="Axis must be 0 or 1.")
+    check_axis(axis, "prod(a, axis)")
+    return lanes_to_matrix[dtype](
+        fold_axis[func=_mul_op[dtype, ...]](a, axis, Scalar[dtype](1)), axis
+    )
 
 
 def min[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
+](a: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
     """Returns the smallest element of a matrix or view.
 
     Parameters:
@@ -1286,7 +1331,7 @@ def min[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
 
     Returns:
         The smallest element, or NaN if any element is NaN.
@@ -1294,16 +1339,16 @@ def min[
     Raises:
         ValueError: If the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="min(m)", message="Cannot reduce an empty matrix."
+            function="min(a)", message="Cannot reduce an empty matrix."
         )
-    return _min_lane(m)
+    return fold_simd[func=_min_op[dtype, ...]](a, Scalar[dtype].max)
 
 
 def min[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Returns the smallest element along one axis.
@@ -1313,7 +1358,7 @@ def min[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -1324,20 +1369,19 @@ def min[
     Raises:
         ValueError: If `axis` is neither 0 nor 1, or the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="min(m, axis)", message="Cannot reduce an empty matrix."
+            function="min(a, axis)", message="Cannot reduce an empty matrix."
         )
-    if axis == 0:
-        return apply_along_axis[axis=0, func=_min_lane[dtype, origin]](m)
-    elif axis == 1:
-        return apply_along_axis[axis=1, func=_min_lane[dtype, origin]](m)
-    raise ValueError(function="min(m, axis)", message="Axis must be 0 or 1.")
+    check_axis(axis, "min(a, axis)")
+    return lanes_to_matrix[dtype](
+        fold_axis[func=_min_op[dtype, ...]](a, axis, Scalar[dtype].max), axis
+    )
 
 
 def max[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
+](a: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
     """Returns the largest element of a matrix or view.
 
     Parameters:
@@ -1345,7 +1389,7 @@ def max[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
 
     Returns:
         The largest element, or NaN if any element is NaN.
@@ -1353,16 +1397,16 @@ def max[
     Raises:
         ValueError: If the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="max(m)", message="Cannot reduce an empty matrix."
+            function="max(a)", message="Cannot reduce an empty matrix."
         )
-    return _max_lane(m)
+    return fold_simd[func=_max_op[dtype, ...]](a, Scalar[dtype].min)
 
 
 def max[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Returns the largest element along one axis.
@@ -1372,7 +1416,7 @@ def max[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -1383,20 +1427,19 @@ def max[
     Raises:
         ValueError: If `axis` is neither 0 nor 1, or the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="max(m, axis)", message="Cannot reduce an empty matrix."
+            function="max(a, axis)", message="Cannot reduce an empty matrix."
         )
-    if axis == 0:
-        return apply_along_axis[axis=0, func=_max_lane[dtype, origin]](m)
-    elif axis == 1:
-        return apply_along_axis[axis=1, func=_max_lane[dtype, origin]](m)
-    raise ValueError(function="max(m, axis)", message="Axis must be 0 or 1.")
+    check_axis(axis, "max(a, axis)")
+    return lanes_to_matrix[dtype](
+        fold_axis[func=_max_op[dtype, ...]](a, axis, Scalar[dtype].min), axis
+    )
 
 
 def cumprod[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
     """Returns the running product over every element, in row-major order.
 
     Parameters:
@@ -1404,17 +1447,17 @@ def cumprod[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to scan.
+        a: The matrix or view to scan.
 
     Returns:
         A new C-contiguous matrix with the same shape as the input.
     """
-    var result = Matrix[Scalar[dtype]](m.nrows(), m.ncols(), m.ncols(), 1)
+    var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
     var acc = Scalar[dtype](1)
     var k = 0
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            acc *= m[i, j]
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            acc *= a[i, j]
             result._data[k] = acc
             k += 1
     return result^
@@ -1422,7 +1465,7 @@ def cumprod[
 
 def cumprod[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Returns the running product along one axis.
@@ -1432,7 +1475,7 @@ def cumprod[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to scan.
+        a: The matrix or view to scan.
         axis: The dimension to accumulate along. 0 runs down each column,
             1 runs across each row.
 
@@ -1442,24 +1485,21 @@ def cumprod[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis != 0 and axis != 1:
-        raise ValueError(
-            function="cumprod(m, axis)", message="Axis must be 0 or 1."
-        )
+    check_axis(axis, "cumprod(a, axis)")
 
-    var result = Matrix[Scalar[dtype]](m.nrows(), m.ncols(), m.ncols(), 1)
+    var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
     if axis == 0:
-        for j in range(m.ncols()):
+        for j in range(a.ncols()):
             var acc = Scalar[dtype](1)
-            for i in range(m.nrows()):
-                acc *= m[i, j]
-                result._data[i * m.ncols() + j] = acc
+            for i in range(a.nrows()):
+                acc *= a[i, j]
+                result._data[i * a.ncols() + j] = acc
     else:
-        for i in range(m.nrows()):
+        for i in range(a.nrows()):
             var acc = Scalar[dtype](1)
-            for j in range(m.ncols()):
-                acc *= m[i, j]
-                result._data[i * m.ncols() + j] = acc
+            for j in range(a.ncols()):
+                acc *= a[i, j]
+                result._data[i * a.ncols() + j] = acc
     return result^
 
 
@@ -1469,7 +1509,7 @@ def cumprod[
 # The same routine names again, for the element types that carry their
 # arithmetic in `decimo.Numeric` rather than in a vector instruction:
 # `BigInt`, `BigDecimal` and `Decimal128`. Each is one overload away from its
-# scalar twin, and the `where` clauses are disjoint, so `add(a, b)` is the same
+# scalar twin, and no type matches both, so `add(a, b)` is the same
 # call whichever kind of element the operands hold.
 #
 # There is no SIMD path and no `parallelize` here, and that is not an omission.
@@ -1492,88 +1532,160 @@ def _elementwise_numeric[
     for i in range(a.nrows()):
         for j in range(a.ncols()):
             buffer.append(func(a[i, j], b[i, j]))
-    return Matrix[U](buffer^, a.nrows(), a.ncols(), a.ncols(), 1)
+    return Matrix[U](buffer^, a.nrows(), a.ncols())
 
 
 def _scalar_elementwise_numeric[
     T: Numeric, U: Copyable & Deinitable, //, func: def(T, T) raises thin -> U
-](mat: MatrixView[T, _], scalar: T) raises -> Matrix[U]:
+](a: MatrixView[T, _], b: T) raises -> Matrix[U]:
     """Core scalar-matrix element-wise operation on one view."""
-    var buffer = List[U](capacity=mat.size())
-    for i in range(mat.nrows()):
-        for j in range(mat.ncols()):
-            buffer.append(func(mat[i, j], scalar))
-    return Matrix[U](buffer^, mat.nrows(), mat.ncols(), mat.ncols(), 1)
+    var buffer = List[U](capacity=a.size())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            buffer.append(func(a[i, j], b))
+    return Matrix[U](buffer^, a.nrows(), a.ncols())
 
 
 def add[
-    T: Numeric, origin_a: Origin, origin_b: Origin, //
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
-    """Element-wise addition of two matrices or views."""
+    T: Numeric, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
+    """Element-wise addition of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a + b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_numeric[func=T.__add__](a, b)
 
 
 def sub[
-    T: Numeric, origin_a: Origin, origin_b: Origin, //
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
-    """Element-wise subtraction of two matrices or views."""
+    T: Numeric, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
+    """Element-wise subtraction of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a - b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_numeric[func=T.__sub__](a, b)
 
 
 def mul[
-    T: Numeric, origin_a: Origin, origin_b: Origin, //
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
-    """Element-wise multiplication of two matrices or views."""
+    T: Numeric, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
+    """Element-wise multiplication of two matrices or views.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a * b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_numeric[func=T.__mul__](a, b)
 
 
 def div[
-    T: Numeric, origin_a: Origin, origin_b: Origin, //
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
+    T: Numeric, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
     """Element-wise division of two matrices or views.
 
     On an integral element type this truncates toward zero, as `Int` does.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A new matrix with `a / b` for every element.
+
+    Raises:
+        ValueError: If the shapes differ.
     """
     return _elementwise_numeric[func=T.__truediv__](a, b)
 
 
-def add[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
-    """Adds a value to every element of a matrix or view."""
-    return _scalar_elementwise_numeric[func=T.__add__](mat, scalar)
+def add[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
+    """Adds a value to every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a + b` for every element.
+    """
+    return _scalar_elementwise_numeric[func=T.__add__](a, b)
 
 
-def sub[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
-    """Subtracts a value from every element of a matrix or view."""
-    return _scalar_elementwise_numeric[func=T.__sub__](mat, scalar)
+def sub[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
+    """Subtracts a value from every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a - b` for every element.
+    """
+    return _scalar_elementwise_numeric[func=T.__sub__](a, b)
 
 
-def mul[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
-    """Multiplies every element of a matrix or view by a value."""
-    return _scalar_elementwise_numeric[func=T.__mul__](mat, scalar)
+def mul[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
+    """Multiplies every element of a matrix or view by a value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a * b` for every element.
+    """
+    return _scalar_elementwise_numeric[func=T.__mul__](a, b)
 
 
-def div[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
-    """Divides every element of a matrix or view by a value."""
-    return _scalar_elementwise_numeric[func=T.__truediv__](mat, scalar)
+def div[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
+    """Divides every element of a matrix or view by a value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A new matrix with `a / b` for every element.
+    """
+    return _scalar_elementwise_numeric[func=T.__truediv__](a, b)
 
 
-def neg[
-    T: Numeric, origin: Origin, //
-](a: MatrixView[T, origin]) raises -> Matrix[T]:
-    """Negates every element of a matrix or view."""
+def neg[T: Numeric, //](a: MatrixView[T, _]) raises -> Matrix[T]:
+    """Negates every element of a matrix or view.
+
+    Args:
+        a: The matrix or view.
+
+    Returns:
+        A new matrix with `-a` for every element.
+    """
     var buffer = List[T](capacity=a.nrows() * a.ncols())
     for i in range(a.nrows()):
         for j in range(a.ncols()):
             buffer.append(-a[i, j])
-    return Matrix[T](buffer^, a.nrows(), a.ncols(), a.ncols(), 1)
+    return Matrix[T](buffer^, a.nrows(), a.ncols())
 
 
 def _rsub_numeric[T: Numeric](a: T, b: T) raises -> T:
@@ -1584,51 +1696,35 @@ def _rdiv_numeric[T: Numeric](a: T, b: T) raises -> T:
     return b / a
 
 
-def _rsub[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
+def _rsub[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
     """Subtracts every element of a matrix or view from a value."""
-    return _scalar_elementwise_numeric[func=_rsub_numeric[T]](mat, scalar)
+    return _scalar_elementwise_numeric[func=_rsub_numeric[T]](a, b)
 
 
-def _rdiv[
-    T: Numeric, origin: Origin, //
-](mat: MatrixView[T, origin], scalar: T) raises -> Matrix[T]:
+def _rdiv[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
     """Divides a value by every element of a matrix or view."""
-    return _scalar_elementwise_numeric[func=_rdiv_numeric[T]](mat, scalar)
+    return _scalar_elementwise_numeric[func=_rdiv_numeric[T]](a, b)
 
 
 def matmul[
-    T: Numeric, origin_a: Origin, origin_b: Origin, //
-](a: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
+    T: Numeric, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
     """Performs matrix multiplication.
 
-    A plain triple loop. The scalar kernel's four layout-specialised SIMD paths
-    exist to keep a vector unit fed; here every `+` and `*` allocates, so the
-    layout of the operands is not what the time is spent on, and one readable
-    loop is the honest implementation.
+    A plain triple loop: the time is spent in the arithmetic of the elements,
+    whatever the layout of the operands.
+
+    Args:
+        a: The left operand, M x K.
+        b: The right operand, K x N.
+
+    Returns:
+        The M x N product.
 
     Raises:
         ValueError: If the inner dimensions do not match.
     """
-    if a.ncols() != b.nrows():
-        raise ValueError(
-            function="matmul()",
-            message=String(
-                "Cannot multiply a ",
-                a.nrows(),
-                "x",
-                a.ncols(),
-                " matrix by a ",
-                b.nrows(),
-                "x",
-                b.ncols(),
-                (
-                    " one: the columns of the first and the rows of the second"
-                    " must match."
-                ),
-            ),
-        )
+    _check_inner_dimensions(a, b)
     var M = a.nrows()
     var N = b.ncols()
     var K = a.ncols()
@@ -1639,4 +1735,4 @@ def matmul[
             for k in range(K):
                 acc = acc + a[i, k] * b[k, j]
             buffer.append(acc^)
-    return Matrix[T](buffer^, M, N, N, 1)
+    return Matrix[T](buffer^, M, N)

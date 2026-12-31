@@ -181,7 +181,7 @@ def element_access() raises:
         print("m[3, 0] raises:")
         print(e)
 
-    # `get_unsafe` skips the check. Only the `-D ASSERT=all` build catches a
+    # `unsafe_get` skips the check. Only the `-D ASSERT=all` build catches a
     # bad index here, so reach for it only in code that has already bounded
     # the indices itself.
     print("m.unsafe_get(2, 3) =", m.unsafe_get(2, 3))

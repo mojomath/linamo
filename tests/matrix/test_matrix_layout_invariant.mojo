@@ -15,8 +15,8 @@ to hold, and each catches a distinct failure the other misses:
 
 The constructors state these with `debug_assert`, which aborts rather than
 raises and so cannot be caught by `assert_raises`. The predicates are what a
-test can see; the assertions wire them in, and both are exercised whenever the
-suite runs, since `tests/test_all.sh` passes `-D ASSERT=all`.
+test can see; the assertions wire them in, and run in every build. The programs
+in `tests/runtime_fail` check those.
 """
 
 import std.testing as testing

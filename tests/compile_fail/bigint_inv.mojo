@@ -1,6 +1,6 @@
 """The inverse of an integer matrix is made of fractions."""
 
-# EXPECT: constraint failed: This routine divides, and `BigInt` division truncates.
+# EXPECT: constraint failed: This routine divides, and integer division truncates.
 
 import linamo as la
 

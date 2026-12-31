@@ -19,6 +19,12 @@ lane, each counted within its own lane.
 """
 
 from linamo.errors import ValueError
+from linamo.routines.functional import (
+    check_axis,
+    lane_count,
+    lane_view,
+    lanes_to_matrix,
+)
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 
@@ -55,35 +61,25 @@ def _arg_axis[
     origin: Origin[mut=False],
     //,
     want_max: Bool,
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
     """Returns shared body of the axis forms of `argmin` and `argmax`."""
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="argmin/argmax(m, axis)",
+            function="argmin/argmax(a, axis)",
             message="Cannot reduce an empty matrix.",
         )
-    if axis == 0:
-        var result = Matrix[Scalar[DType.int64]](1, m.ncols(), m.ncols(), 1)
-        for j in range(m.ncols()):
-            result._data[j] = Int64(
-                _arg_extreme[want_max=want_max](m[:, j : j + 1])
-            )
-        return result^
-    elif axis == 1:
-        var result = Matrix[Scalar[DType.int64]](m.nrows(), 1, 1, 1)
-        for i in range(m.nrows()):
-            result._data[i] = Int64(
-                _arg_extreme[want_max=want_max](m[i : i + 1, :])
-            )
-        return result^
-    raise ValueError(
-        function="argmin/argmax(m, axis)", message="Axis must be 0 or 1."
-    )
+    check_axis(axis, "argmin/argmax(a, axis)")
+    var positions = List[Int64](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        positions.append(
+            Int64(_arg_extreme[want_max=want_max](lane_view(a, axis, k)))
+        )
+    return lanes_to_matrix(positions^, axis)
 
 
 def argmin[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin]) raises -> Int:
+](a: MatrixView[T, origin]) raises -> Int:
     """Returns the row-major index of the smallest element.
 
     Parameters:
@@ -91,7 +87,7 @@ def argmin[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to search.
+        a: The matrix or view to search.
 
     Returns:
         The flat row-major index of the first smallest element, or of the
@@ -100,16 +96,16 @@ def argmin[
     Raises:
         ValueError: If the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="argmin(m)", message="Cannot search an empty matrix."
+            function="argmin(a)", message="Cannot search an empty matrix."
         )
-    return _arg_extreme[want_max=False](m)
+    return _arg_extreme[want_max=False](a)
 
 
 def argmin[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
     """Returns the index of the smallest element along one axis.
 
     Parameters:
@@ -117,7 +113,7 @@ def argmin[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to search.
+        a: The matrix or view to search.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -128,12 +124,12 @@ def argmin[
     Raises:
         ValueError: If `axis` is neither 0 nor 1, or the operand is empty.
     """
-    return _arg_axis[want_max=False](m, axis)
+    return _arg_axis[want_max=False](a, axis)
 
 
 def argmax[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin]) raises -> Int:
+](a: MatrixView[T, origin]) raises -> Int:
     """Returns the row-major index of the largest element.
 
     Parameters:
@@ -141,7 +137,7 @@ def argmax[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to search.
+        a: The matrix or view to search.
 
     Returns:
         The flat row-major index of the first largest element, or of the
@@ -150,16 +146,16 @@ def argmax[
     Raises:
         ValueError: If the operand is empty.
     """
-    if m.size() == 0:
+    if a.size() == 0:
         raise ValueError(
-            function="argmax(m)", message="Cannot search an empty matrix."
+            function="argmax(a)", message="Cannot search an empty matrix."
         )
-    return _arg_extreme[want_max=True](m)
+    return _arg_extreme[want_max=True](a)
 
 
 def argmax[
     T: Copyable & Deinitable & Comparable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
     """Returns the index of the largest element along one axis.
 
     Parameters:
@@ -167,7 +163,7 @@ def argmax[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to search.
+        a: The matrix or view to search.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -178,4 +174,4 @@ def argmax[
     Raises:
         ValueError: If `axis` is neither 0 nor 1, or the operand is empty.
     """
-    return _arg_axis[want_max=True](m, axis)
+    return _arg_axis[want_max=True](a, axis)

@@ -4,7 +4,6 @@ This module defines the `MatrixView` type, which is a view on a `Matrix`.
 
 import std.math as builtin_math
 
-from linamo.types.complex import Complex
 from linamo.errors import IndexError, ValueError
 import linamo.routines.linalg
 import linamo.routines.math
@@ -297,6 +296,7 @@ struct MatrixView[
     # Element Access and Mutation
     # ===--------------------------------------------------------------------===#
 
+    @always_inline
     def __getitem__(
         self, row: Int, col: Int
     ) -> ref[Self.origin] Self.ElementType:
@@ -385,7 +385,7 @@ struct MatrixView[
         """
         debug_assert(
             indices_within_bounds(row, col, self._nrows, self._ncols),
-            "Debug assertion failed: Indices out of bounds in `unsafe_load`",
+            "Debug assertion failed: Indices out of bounds in `unsafe_get`",
         )
         var offset = get_offset(
             row, col, self._row_stride, self._col_stride, self._offset
@@ -900,36 +900,36 @@ struct MatrixView[
     # since an element-wise operation has to allocate somewhere.
 
     def __add__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs element-wise addition."""
         return linamo.routines.math.add(self._as_simd[d](), other._as_simd[d]())
 
     def __sub__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs element-wise subtraction."""
         return linamo.routines.math.sub(self._as_simd[d](), other._as_simd[d]())
 
     def __mul__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs matrix multiplication, the same as `@`."""
         return linamo.routines.math.matmul(
             self._as_simd[d](), other._as_simd[d]()
         )
 
     def __matmul__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs matrix multiplication."""
         return linamo.routines.math.matmul(
             self._as_simd[d](), other._as_simd[d]()
@@ -948,10 +948,10 @@ struct MatrixView[
     # element-wise forms are spelled out, exactly as on `Matrix`.
 
     def mul[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Multiplies element by element (the Hadamard product)."""
         return linamo.routines.math.mul(self._as_simd[d](), other._as_simd[d]())
 
@@ -966,10 +966,10 @@ struct MatrixView[
         )
 
     def div[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Divides element by element."""
         return linamo.routines.math.div(self._as_simd[d](), other._as_simd[d]())
 
@@ -984,10 +984,10 @@ struct MatrixView[
         )
 
     def pow[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Raises each element to the matching element of `other`."""
         return linamo.routines.math.pow(self._as_simd[d](), other._as_simd[d]())
 
@@ -1080,20 +1080,20 @@ struct MatrixView[
     # that `*` and `**` could be confused with.
 
     def __floordiv__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs element-wise floor division."""
         return linamo.routines.math.floordiv(
             self._as_simd[d](), other._as_simd[d]()
         )
 
     def __mod__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Scalar[d]
-    ] where (Self.T == Scalar[d]):
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[Scalar[d]] where (
+        Self.T == Scalar[d]
+    ):
         """Performs element-wise modulo."""
         return linamo.routines.math.mod(self._as_simd[d](), other._as_simd[d]())
 
@@ -1149,35 +1149,27 @@ struct MatrixView[
     # overload of each operator, selected by `conforms_to(Self.T, Numeric)`
     # where the ones above are selected by `Self.T == Scalar[d]`.
 
-    def __add__[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def __add__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Performs element-wise addition."""
         return linamo.routines.math.add(self, other)
 
-    def __sub__[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def __sub__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Performs element-wise subtraction."""
         return linamo.routines.math.sub(self, other)
 
-    def __mul__[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def __mul__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Performs matrix multiplication, the same as `@`."""
         return linamo.routines.math.matmul(self, other)
 
-    def __matmul__[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def __matmul__(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Performs matrix multiplication."""
         return linamo.routines.math.matmul(self, other)
 
@@ -1191,30 +1183,13 @@ struct MatrixView[
         self, exponent: Int
     ) raises -> Matrix[Self.T] where conforms_to(
         Self.T, Numeric
-    ) and conforms_to(Self.T, Comparable):
-        """Raises the viewed matrix to an integer power, as on `Matrix`."""
+    ) and conforms_to(Self.T, Equatable):
+        """Raises an exact or complex matrix to an integer power."""
         return linamo.routines.linalg.matrix_power(self, exponent)
 
-    # [Mojo Miji]
-    # The complex twin of the operator above; see the note on `Matrix.__pow__`.
-    def __pow__[
-        d: DType, //
-    ](self, exponent: Int) raises -> Matrix[Complex[d]] where (
-        Self.T == Complex[d]
-    ):
-        """Raises the matrix to an integer power.
-
-        A negative exponent inverts first, pivoting on `|z|`.
-        """
-        return linamo.routines.linalg.matrix_power(
-            rebind[MatrixView[Complex[d], Self.origin]](self), exponent
-        )
-
-    def mul[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def mul(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Multiplies element by element (the Hadamard product)."""
         return linamo.routines.math.mul(self, other)
 
@@ -1224,11 +1199,9 @@ struct MatrixView[
         """Multiplies every element by a value, the same as `*`."""
         return linamo.routines.math.mul(self, other)
 
-    def div[
-        origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
-        Self.T
-    ] where conforms_to(Self.T, Numeric):
+    def div(
+        self, other: MatrixView[Self.T, _]
+    ) raises -> Matrix[Self.T] where conforms_to(Self.T, Numeric):
         """Divides element by element."""
         return linamo.routines.math.div(self, other)
 
@@ -1438,8 +1411,8 @@ struct MatrixView[
     # Element-wise `Matrix[Scalar[DType.bool]]` masks, as on `Matrix`.
 
     def __lt__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise less-than comparison with another matrix or view."""
@@ -1458,8 +1431,8 @@ struct MatrixView[
         )
 
     def __le__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise less-than-or-equal comparison with another matrix or view.
@@ -1479,8 +1452,8 @@ struct MatrixView[
         )
 
     def __gt__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise greater-than comparison with another matrix or view."""
@@ -1499,8 +1472,8 @@ struct MatrixView[
         )
 
     def __ge__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise greater-than-or-equal comparison with another matrix or view.
@@ -1520,8 +1493,8 @@ struct MatrixView[
         )
 
     def __eq__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise equality comparison with another matrix or view."""
@@ -1540,8 +1513,8 @@ struct MatrixView[
         )
 
     def __ne__[
-        d: DType, origin_b: Origin, //
-    ](self, other: MatrixView[Self.T, origin_b]) raises -> Matrix[
+        d: DType, //
+    ](self, other: MatrixView[Self.T, _]) raises -> Matrix[
         Scalar[DType.bool]
     ] where (Self.T == Scalar[d]):
         """Element-wise inequality comparison with another matrix or view."""

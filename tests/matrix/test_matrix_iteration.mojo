@@ -1,5 +1,5 @@
 """
-Tests for __len__, row/column iteration, SIMD access and region assignment
+Tests for __len__, row/column iteration, SIMD access and region writes
 on Matrix and MatrixView.
 """
 
@@ -202,8 +202,8 @@ def test_set_shape_mismatch_raises() raises:
         mat.set(Slice(0, 1), Slice(0, 2), src.view())
 
 
-def test_assign_into_view() raises:
-    """The view `assign` routine writes through to the owner."""
+def test_set_into_view() raises:
+    """`set` on a writable view writes through to the owner."""
     var mat = la.matrix[Float64]([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     var src = la.matrix[Float64]([[5.0, 6.0]])
     mat.view_mut(Slice(0, 2), Slice(0, 3)).set(Slice(0, 1), Slice(1, 3), src)
@@ -212,8 +212,8 @@ def test_assign_into_view() raises:
     testing.assert_equal(mat[0, 0], 0.0)
 
 
-def test_assign_whole_view() raises:
-    """`assign(v, src)` copies into every element of the view."""
+def test_set_whole_view() raises:
+    """`v.set(src)` copies into every element of the view."""
     var mat = la.matrix[Float64]([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     var src = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
     mat.view_mut(Slice(0, 2), Slice(1, 3)).set(src)
@@ -224,7 +224,7 @@ def test_assign_whole_view() raises:
     testing.assert_equal(mat[0, 0], 0.0)
 
 
-def test_assign_whole_view_shape_mismatch_raises() raises:
+def test_set_whole_view_shape_mismatch_raises() raises:
     """A source that does not match the view's shape is rejected."""
     var mat = la.matrix[Float64]([[0.0, 0.0], [0.0, 0.0]])
     var src = la.matrix[Float64]([[1.0, 2.0, 3.0]])

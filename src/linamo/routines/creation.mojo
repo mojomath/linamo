@@ -33,9 +33,12 @@ def matrix[
         order: A string indicating the memory layout order. "C" for row-major
             and "F" for column-major. Defaults to "C".
 
+    Returns:
+        A new matrix with the elements of the list.
+
     Raises:
         ValueError: If the input list is empty, if the rows have different
-        lengths, or if the order is invalid.
+            lengths, or if the order is invalid.
     """
 
     if len(list) == 0:
@@ -109,9 +112,12 @@ def matrix[
         order: The memory layout order, either "C" for row-major or
             "F" for column-major. Defaults to "C".
 
+    Returns:
+        A new matrix with the elements of the list.
+
     Raises:
-        ValueError: If the length of the flat_list does not match the
-        product of the shape dimensions.
+        ValueError: If the list is empty, if its length is not
+            `nrows * ncols`, or if the order is invalid.
     """
     if len(flat_list) == 0:
         raise ValueError(
@@ -164,6 +170,12 @@ def smatrix[
 
     Args:
         list: A list of lists representing the rows of the matrix.
+
+    Returns:
+        A new static matrix with the elements of the list.
+
+    Raises:
+        ValueError: If the list does not have `nrows` rows of `ncols` elements.
     """
 
     if len(list) != nrows:
@@ -218,6 +230,12 @@ def smatrix[
 
     Args:
         flat_list: A list of values.
+
+    Returns:
+        A new static matrix with the values in row-major order.
+
+    Raises:
+        ValueError: If the list does not have `nrows * ncols` values.
     """
     if len(flat_list) != nrows * ncols:
         raise ValueError(
@@ -434,9 +452,6 @@ def diag[
 ](var values: List[T]) -> Matrix[T] where T == Scalar[dtype]:
     """Creates a square diagonal matrix from a list of values.
 
-    The off-diagonal elements are zeros, so this asks its element type for a
-    zero and is available for the scalar types only.
-
     Parameters:
         dtype: The dtype behind `T`, deduced rather than written.
         T: The type of the matrix elements. Defaults to `Float64`.
@@ -475,16 +490,14 @@ def diag[T: Numeric](var values: List[T]) -> Matrix[T]:
     return Matrix[T](data^, n, n)
 
 
-def diag[
-    T: Copyable & Deinitable, origin: Origin, //
-](mat: MatrixView[T, origin]) raises -> List[T]:
+def diag[T: Copyable & Deinitable, //](a: MatrixView[T, _]) raises -> List[T]:
     """Extracts the diagonal elements from a matrix.
 
     Parameters:
-        dtype: The data type of the matrix elements.
+        T: The type of the matrix elements.
 
     Args:
-        mat: The input matrix.
+        a: The input matrix.
 
     Returns:
         A list containing the diagonal elements of the matrix.
@@ -492,15 +505,15 @@ def diag[
     Raises:
         ValueError: If the matrix is not square.
     """
-    if mat.nrows() != mat.ncols():
+    if a.nrows() != a.ncols():
         raise ValueError(
             function="diag()",
             message="Matrix must be square to extract diagonal.",
         )
-    var n = mat.nrows()
+    var n = a.nrows()
     var result = List[T](capacity=n)
     for i in range(n):
-        result.append(mat[i, i].copy())
+        result.append(a[i, i].copy())
     return result^
 
 
@@ -550,13 +563,12 @@ def empty[
 
 
 def zeros_like[
-    dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix of zeros with the same shape and dtype as `a`.
 
     Parameters:
         dtype: The data type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view whose shape is copied.
@@ -568,13 +580,12 @@ def zeros_like[
 
 
 def ones_like[
-    dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix of ones with the same shape and dtype as `a`.
 
     Parameters:
         dtype: The data type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view whose shape is copied.
@@ -585,28 +596,23 @@ def ones_like[
     return ones[Scalar[dtype]](a.nrows(), a.ncols())
 
 
-def zeros_like[
-    T: Numeric, origin: Origin, //
-](a: MatrixView[T, origin]) raises Never -> Matrix[T]:
+def zeros_like[T: Numeric, //](a: MatrixView[T, _]) raises Never -> Matrix[T]:
     """Creates a matrix of zeros with the same shape and type as `a`."""
     return zeros[T](a.nrows(), a.ncols())
 
 
-def ones_like[
-    T: Numeric, origin: Origin, //
-](a: MatrixView[T, origin]) raises Never -> Matrix[T]:
+def ones_like[T: Numeric, //](a: MatrixView[T, _]) raises Never -> Matrix[T]:
     """Creates a matrix of ones with the same shape and type as `a`."""
     return ones[T](a.nrows(), a.ncols())
 
 
 def full_like[
-    T: Copyable & Deinitable, origin: Origin, //
-](a: MatrixView[T, origin], fill_value: T) raises Never -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _], fill_value: T) raises Never -> Matrix[T]:
     """Creates a matrix filled with `fill_value`, shaped and typed like `a`.
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view whose shape is copied.
@@ -619,13 +625,12 @@ def full_like[
 
 
 def empty_like[
-    dtype: DType, origin: Origin, //
-](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[Scalar[dtype]]:
     """Creates a matrix shaped and typed like `a`, with unspecified contents.
 
     Parameters:
         dtype: The data type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
         a: The matrix or view whose shape is copied.
@@ -733,6 +738,7 @@ def linspace[
     start: T,
     stop: T,
     num: Int = 50,
+    *,
     endpoint: Bool = True,
 ) raises -> Matrix[
     Scalar[dtype]

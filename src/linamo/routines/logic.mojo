@@ -9,14 +9,18 @@ matrices are wholly identical is a separate question (see
 `utils/test_utils.mojo`).
 """
 
-from std.algorithm import vectorize
 from std.math import isfinite, isnan
-from std.sys import simd_width_of
+from std.sys import size_of
 
 from decimo import Numeric
 
-from linamo.errors import ValueError
-from linamo.routines.functional import check_same_shape
+from linamo.routines.functional import (
+    check_axis,
+    check_same_shape,
+    lane_count,
+    lane_view,
+    lanes_to_matrix,
+)
 from linamo.routines.math import (
     _elementwise_numeric,
     _elementwise_view,
@@ -53,24 +57,42 @@ def _not_equal_element[
 
 
 def greater[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise greater-than comparison, `a > b`."""
+    """Element-wise greater-than comparison, `a > b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a > b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__gt__](a, b)
 
 
 def greater[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
     """Element-wise greater-than comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a > b`.
     """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__gt__](
-        mat, scalar
+        a, b
     )
 
 
@@ -80,24 +102,42 @@ def greater[
 
 
 def greater_equal[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise greater-than-or-equal comparison, `a >= b`."""
+    """Element-wise greater-than-or-equal comparison, `a >= b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a >= b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__ge__](a, b)
 
 
 def greater_equal[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
     """Element-wise greater-than-or-equal comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a >= b`.
     """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__ge__](
-        mat, scalar
+        a, b
     )
 
 
@@ -107,23 +147,42 @@ def greater_equal[
 
 
 def less[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise less-than comparison, `a < b`."""
+    """Element-wise less-than comparison, `a < b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a < b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__lt__](a, b)
 
 
 def less[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise less-than comparison of a matrix view against a scalar."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise less-than comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a < b`.
+    """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__lt__](
-        mat, scalar
+        a, b
     )
 
 
@@ -133,24 +192,42 @@ def less[
 
 
 def less_equal[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise less-than-or-equal comparison, `a <= b`."""
+    """Element-wise less-than-or-equal comparison, `a <= b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a <= b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__le__](a, b)
 
 
 def less_equal[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
     """Element-wise less-than-or-equal comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a <= b`.
     """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__le__](
-        mat, scalar
+        a, b
     )
 
 
@@ -160,12 +237,23 @@ def less_equal[
 
 
 def equal[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise equality comparison, `a == b`."""
+    """Element-wise equality comparison, `a == b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a == b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](a, b)
 
 
@@ -174,25 +262,52 @@ def equal[
 ](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[
     Scalar[DType.bool]
 ]:
-    """Element-wise comparison, `a == b`, of exact or complex matrices."""
+    """Element-wise comparison, `a == b`, of exact or complex matrices.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a == b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_numeric[func=_equal_element[T]](a, b)
 
 
 def equal[
     T: Numeric & Equatable, //
 ](a: MatrixView[T, _], b: T) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise comparison of an exact or complex matrix with a value."""
+    """Element-wise comparison of an exact or complex matrix with a value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a == b`.
+    """
     return _scalar_elementwise_numeric[func=_equal_element[T]](a, b)
 
 
 def equal[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise equality comparison of a matrix view against a scalar."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise equality comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a == b`.
+    """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](
-        mat, scalar
+        a, b
     )
 
 
@@ -202,23 +317,42 @@ def equal[
 
 
 def not_equal[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise inequality comparison, `a != b`."""
+    """Element-wise inequality comparison, `a != b`.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a != b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=Scalar[dtype].__ne__](a, b)
 
 
 def not_equal[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise inequality comparison of a matrix view against a scalar."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise inequality comparison of a matrix view against a scalar.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a != b`.
+    """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__ne__](
-        mat, scalar
+        a, b
     )
 
 
@@ -227,14 +361,33 @@ def not_equal[
 ](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[
     Scalar[DType.bool]
 ]:
-    """Element-wise comparison, `a != b`, of exact or complex matrices."""
+    """Element-wise comparison, `a != b`, of exact or complex matrices.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where `a != b`.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_numeric[func=_not_equal_element[T]](a, b)
 
 
 def not_equal[
     T: Numeric & Equatable, //
 ](a: MatrixView[T, _], b: T) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise comparison of an exact or complex matrix with a value."""
+    """Element-wise comparison of an exact or complex matrix with a value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where `a != b`.
+    """
     return _scalar_elementwise_numeric[func=_not_equal_element[T]](a, b)
 
 
@@ -275,132 +428,12 @@ def _isclose_element[
     return abs(a - b) <= atol + rtol * abs(b)
 
 
-def _isclose_view[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
-](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
-    rtol: Scalar[dtype],
-    atol: Scalar[dtype],
-    equal_nan: Bool,
-) raises -> Matrix[Scalar[DType.bool]]:
-    """Core element-wise closeness test of two MatrixView operands.
-
-    Laid out like `_compare_view`: a SIMD-vectorised fast path when both
-    operands are C-contiguous, a stride-aware double loop otherwise. The
-    tolerances are runtime arguments rather than a compile-time kernel, which
-    is the one reason this cannot go through `_compare_view` itself.
-
-    The result is always a freshly allocated, C-contiguous `Matrix[bool]`.
-    """
-    check_same_shape(a, b)
-    var M = a.nrows()
-    var N = a.ncols()
-    var total = M * N
-    var result = Matrix[Scalar[DType.bool]](M, N, N, 1)
-
-    if a.is_c_contiguous() and b.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
-        var a_ptr = a._data.unsafe_ptr()
-        var b_ptr = b._data.unsafe_ptr()
-        var a_off = a.offset()
-        var b_off = b.offset()
-
-        def vec_close[
-            w: Int
-        ](idx: Int) {
-            mut result,
-            imm a_ptr,
-            imm b_ptr,
-            imm a_off,
-            imm b_off,
-            imm rtol,
-            imm atol,
-            imm equal_nan,
-        }:
-            var a_chunk = a_ptr.unsafe_load[width=w](a_off + idx)
-            var b_chunk = b_ptr.unsafe_load[width=w](b_off + idx)
-            var res = SIMD[DType.bool, w](fill=False)
-
-            comptime for lane in range(w):
-                res[lane] = _isclose_element(
-                    a_chunk[lane], b_chunk[lane], rtol, atol, equal_nan
-                )
-            result._data.unsafe_ptr().unsafe_store[width=w](idx, res)
-
-        vectorize[simd_w](total, vec_close)
-    else:
-        for i in range(M):
-            for j in range(N):
-                result._data[i * N + j] = _isclose_element(
-                    a[i, j], b[i, j], rtol, atol, equal_nan
-                )
-
-    return result^
-
-
-def _scalar_isclose_view[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin],
-    scalar: Scalar[dtype],
-    rtol: Scalar[dtype],
-    atol: Scalar[dtype],
-    equal_nan: Bool,
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Core element-wise closeness test of a MatrixView against a scalar.
-
-    The scalar is the reference operand, so the test is
-    `|m[i, j] - scalar| <= atol + rtol * |scalar|`.
-
-    The result is always a freshly allocated, C-contiguous `Matrix[bool]`.
-    """
-    var M = mat.nrows()
-    var N = mat.ncols()
-    var total = M * N
-    var result = Matrix[Scalar[DType.bool]](M, N, N, 1)
-
-    if mat.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
-        var m_ptr = mat._data.unsafe_ptr()
-        var m_off = mat.offset()
-
-        def vec_close[
-            w: Int
-        ](idx: Int) {
-            mut result,
-            imm m_ptr,
-            imm m_off,
-            imm scalar,
-            imm rtol,
-            imm atol,
-            imm equal_nan,
-        }:
-            var m_chunk = m_ptr.unsafe_load[width=w](m_off + idx)
-            var res = SIMD[DType.bool, w](fill=False)
-
-            comptime for lane in range(w):
-                res[lane] = _isclose_element(
-                    m_chunk[lane], scalar, rtol, atol, equal_nan
-                )
-            result._data.unsafe_ptr().unsafe_store[width=w](idx, res)
-
-        vectorize[simd_w](total, vec_close)
-    else:
-        for i in range(M):
-            for j in range(N):
-                result._data[i * N + j] = _isclose_element(
-                    mat[i, j], scalar, rtol, atol, equal_nan
-                )
-
-    return result^
-
-
 def isclose[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
+    *,
     rtol: Scalar[dtype] = 1e-5,
     atol: Scalar[dtype] = 1e-8,
     equal_nan: Bool = False,
@@ -409,8 +442,6 @@ def isclose[
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
-        origin_a: The origin of the first operand.
-        origin_b: The origin of the second operand.
 
     Args:
         a: The first matrix or view.
@@ -430,14 +461,22 @@ def isclose[
         "isclose and allclose require a floating-point dtype: integers are"
         " exact, so `equal` is the comparison for them"
     )
-    return _isclose_view(a, b, rtol, atol, equal_nan)
+    check_same_shape(a, b)
+    var mask = List[Scalar[DType.bool]](capacity=a.size())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            mask.append(
+                _isclose_element(a[i, j], b[i, j], rtol, atol, equal_nan)
+            )
+    return Matrix(mask^, a.nrows(), a.ncols())
 
 
 def isclose[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    mat: MatrixView[Scalar[dtype], origin],
-    scalar: Scalar[dtype],
+    a: MatrixView[Scalar[dtype], _],
+    b: Scalar[dtype],
+    *,
     rtol: Scalar[dtype] = 1e-5,
     atol: Scalar[dtype] = 1e-8,
     equal_nan: Bool = False,
@@ -446,31 +485,35 @@ def isclose[
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        mat: The matrix or view to test.
-        scalar: The reference value.
-        rtol: The relative tolerance, as a fraction of `|scalar|`.
+        a: The matrix or view to test.
+        b: The reference value.
+        rtol: The relative tolerance, as a fraction of `|b|`.
         atol: The absolute tolerance, which is what decides the comparison
-            when `scalar` is zero.
+            when `b` is zero.
         equal_nan: Whether a NaN element counts as close to a NaN reference.
 
     Returns:
-        A boolean matrix of the same shape as `mat`.
+        A boolean matrix of the same shape as `a`.
     """
     comptime assert dtype.is_floating_point(), (
         "isclose and allclose require a floating-point dtype: integers are"
         " exact, so `equal` is the comparison for them"
     )
-    return _scalar_isclose_view(mat, scalar, rtol, atol, equal_nan)
+    var mask = List[Scalar[DType.bool]](capacity=a.size())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            mask.append(_isclose_element(a[i, j], b, rtol, atol, equal_nan))
+    return Matrix(mask^, a.nrows(), a.ncols())
 
 
 def allclose[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
+    *,
     rtol: Scalar[dtype] = 1e-5,
     atol: Scalar[dtype] = 1e-8,
     equal_nan: Bool = False,
@@ -481,8 +524,6 @@ def allclose[
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
-        origin_a: The origin of the first operand.
-        origin_b: The origin of the second operand.
 
     Args:
         a: The first matrix or view.
@@ -510,10 +551,11 @@ def allclose[
 
 
 def allclose[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    mat: MatrixView[Scalar[dtype], origin],
-    scalar: Scalar[dtype],
+    a: MatrixView[Scalar[dtype], _],
+    b: Scalar[dtype],
+    *,
     rtol: Scalar[dtype] = 1e-5,
     atol: Scalar[dtype] = 1e-8,
     equal_nan: Bool = False,
@@ -524,12 +566,11 @@ def allclose[
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        mat: The matrix or view to test.
-        scalar: The reference value.
-        rtol: The relative tolerance, as a fraction of `|scalar|`.
+        a: The matrix or view to test.
+        b: The reference value.
+        rtol: The relative tolerance, as a fraction of `|b|`.
         atol: The absolute tolerance.
         equal_nan: Whether a NaN element counts as close to a NaN reference.
 
@@ -540,9 +581,9 @@ def allclose[
         "isclose and allclose require a floating-point dtype: integers are"
         " exact, so `equal` is the comparison for them"
     )
-    for i in range(mat.nrows()):
-        for j in range(mat.ncols()):
-            if not _isclose_element(mat[i, j], scalar, rtol, atol, equal_nan):
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            if not _isclose_element(a[i, j], b, rtol, atol, equal_nan):
                 return False
     return True
 
@@ -584,58 +625,106 @@ def _logical_xor_element[
 
 
 def logical_and[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise conjunction: True where both operands are non-zero."""
+    """Element-wise conjunction: True where both operands are non-zero.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where both operands are non-zero.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=_logical_and_element[dtype]](
         a, b
     )
 
 
 def logical_and[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise conjunction of a matrix view with a single value."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise conjunction of a matrix view with a single value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where both operands are non-zero.
+    """
     return _scalar_elementwise_view[
         out=DType.bool, func=_logical_and_element[dtype]
-    ](mat, scalar)
+    ](a, b)
 
 
 def logical_or[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
-    """Element-wise disjunction: True where either operand is non-zero."""
+    """Element-wise disjunction: True where either operand is non-zero.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where at least one operand is non-zero.
+
+    Raises:
+        ValueError: If the shapes differ.
+    """
     return _elementwise_view[out=DType.bool, func=_logical_or_element[dtype]](
         a, b
     )
 
 
 def logical_or[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise disjunction of a matrix view with a single value."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise disjunction of a matrix view with a single value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where at least one operand is non-zero.
+    """
     return _scalar_elementwise_view[
         out=DType.bool, func=_logical_or_element[dtype]
-    ](mat, scalar)
+    ](a, b)
 
 
 def logical_xor[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    a: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    a: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[DType.bool]]:
     """Element-wise exclusive disjunction: True where exactly one is non-zero.
+
+    Args:
+        a: The first matrix or view.
+        b: The second matrix or view, of the same shape.
+
+    Returns:
+        A mask that is True where exactly one operand is non-zero.
+
+    Raises:
+        ValueError: If the shapes differ.
     """
     return _elementwise_view[out=DType.bool, func=_logical_xor_element[dtype]](
         a, b
@@ -643,21 +732,27 @@ def logical_xor[
 
 
 def logical_xor[
-    dtype: DType, origin: Origin, //
-](
-    mat: MatrixView[Scalar[dtype], origin], scalar: Scalar[dtype]
-) raises Never -> Matrix[Scalar[DType.bool]]:
-    """Element-wise exclusive disjunction with a single value."""
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], b: Scalar[dtype]) raises Never -> Matrix[
+    Scalar[DType.bool]
+]:
+    """Element-wise exclusive disjunction with a single value.
+
+    Args:
+        a: The matrix or view.
+        b: The number to combine with every element.
+
+    Returns:
+        A mask that is True where exactly one operand is non-zero.
+    """
     return _scalar_elementwise_view[
         out=DType.bool, func=_logical_xor_element[dtype]
-    ](mat, scalar)
+    ](a, b)
 
 
 def logical_not[
-    dtype: DType, origin: Origin, //
-](mat: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[
-    Scalar[DType.bool]
-]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[Scalar[DType.bool]]:
     """Element-wise negation: True where the operand is zero.
 
     Negating truthiness is testing against zero, so this is the scalar
@@ -665,21 +760,16 @@ def logical_not[
 
     Parameters:
         dtype: The data type of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        mat: The matrix or view to negate.
+        a: The matrix or view to negate.
 
     Returns:
-        A boolean matrix of the same shape as `mat`.
+        A boolean matrix of the same shape as `a`.
     """
     return _scalar_elementwise_view[out=DType.bool, func=Scalar[dtype].__eq__](
-        mat, Scalar[dtype](0)
+        a, Scalar[dtype](0)
     )
-
-
-# The non-raising routines again for a `Matrix`, so that `m = logical_not(m)`
-# compiles. See the note at `transpose` in `routines/linalg.mojo`.
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -696,9 +786,42 @@ def logical_not[
 # not do either.
 
 
+def _holds[
+    dtype: DType, //, *, zero: Bool
+](a: MatrixView[Scalar[dtype], _]) -> Bool:
+    """Returns whether an element of the view is zero, or is not zero."""
+    var by_rows = a.is_row_contiguous()
+    if not by_rows and not a.is_col_contiguous():
+        for i in range(a.nrows()):
+            for j in range(a.ncols()):
+                if (a[i, j] == 0) == zero:
+                    return True
+        return False
+    comptime w = 64 // size_of[Scalar[dtype]]()
+    var length = a.ncols() if by_rows else a.nrows()
+    var stride = a.row_stride() if by_rows else a.col_stride()
+    for lane in range(a.nrows() if by_rows else a.ncols()):
+        var ptr = a._data.unsafe_ptr().unsafe_offset(a.offset() + lane * stride)
+        var k = 0
+        while k + w <= length:
+            var is_zero = ptr.unsafe_load[width=w](k).eq(0)
+            comptime if zero:
+                if is_zero.reduce_or():
+                    return True
+            else:
+                if not is_zero.reduce_and():
+                    return True
+            k += w
+        while k < length:
+            if (ptr.unsafe_load(k) == 0) == zero:
+                return True
+            k += 1
+    return False
+
+
 def all[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) -> Bool:
+](a: MatrixView[Scalar[dtype], origin]) -> Bool:
     """Returns True if every element is non-zero.
 
     True for an empty operand, as in NumPy and Python: there is no element
@@ -709,21 +832,17 @@ def all[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to test.
+        a: The matrix or view to test.
 
     Returns:
         True if no element equals zero.
     """
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            if not m[i, j]:
-                return False
-    return True
+    return not _holds[zero=True](a)
 
 
 def all[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[DType.bool]
 ]:
     """Returns, per lane, whether every element is non-zero.
@@ -733,7 +852,7 @@ def all[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to test.
+        a: The matrix or view to test.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -743,22 +862,16 @@ def all[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis == 0:
-        var result = Matrix[Scalar[DType.bool]](1, m.ncols(), m.ncols(), 1)
-        for j in range(m.ncols()):
-            result._data[j] = all(m[:, j : j + 1])
-        return result^
-    elif axis == 1:
-        var result = Matrix[Scalar[DType.bool]](m.nrows(), 1, 1, 1)
-        for i in range(m.nrows()):
-            result._data[i] = all(m[i : i + 1, :])
-        return result^
-    raise ValueError(function="all(m, axis)", message="Axis must be 0 or 1.")
+    check_axis(axis, "all(a, axis)")
+    var values = List[Scalar[DType.bool]](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        values.append(all(lane_view(a, axis, k)))
+    return lanes_to_matrix(values^, axis)
 
 
 def any[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) -> Bool:
+](a: MatrixView[Scalar[dtype], origin]) -> Bool:
     """Returns True if at least one element is non-zero.
 
     False for an empty operand, as in NumPy and Python.
@@ -768,21 +881,17 @@ def any[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to test.
+        a: The matrix or view to test.
 
     Returns:
         True if any element differs from zero.
     """
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            if m[i, j]:
-                return True
-    return False
+    return _holds[zero=False](a)
 
 
 def any[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[DType.bool]
 ]:
     """Returns, per lane, whether at least one element is non-zero.
@@ -792,7 +901,7 @@ def any[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to test.
+        a: The matrix or view to test.
         axis: The dimension to remove. 0 returns `1 x ncols`, 1 returns
             `nrows x 1`.
 
@@ -802,14 +911,8 @@ def any[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis == 0:
-        var result = Matrix[Scalar[DType.bool]](1, m.ncols(), m.ncols(), 1)
-        for j in range(m.ncols()):
-            result._data[j] = any(m[:, j : j + 1])
-        return result^
-    elif axis == 1:
-        var result = Matrix[Scalar[DType.bool]](m.nrows(), 1, 1, 1)
-        for i in range(m.nrows()):
-            result._data[i] = any(m[i : i + 1, :])
-        return result^
-    raise ValueError(function="any(m, axis)", message="Axis must be 0 or 1.")
+    check_axis(axis, "any(a, axis)")
+    var values = List[Scalar[DType.bool]](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        values.append(any(lane_view(a, axis, k)))
+    return lanes_to_matrix(values^, axis)

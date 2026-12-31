@@ -11,6 +11,7 @@ from std.python import Python, PythonObject
 from std.memory import unsafe_memcpy
 
 from linamo.types.matrix import Matrix
+from linamo.types.matrix_view import MatrixView
 
 
 # ===----------------------------------------------------------------------===#
@@ -79,13 +80,7 @@ def from_numpy[
     var mat_data = List[Scalar[dtype]](length=nrows * ncols, fill=0)
     unsafe_memcpy(dest=mat_data.unsafe_ptr(), src=pointer, count=nrows * ncols)
 
-    return Matrix[Scalar[dtype]](
-        buffer=mat_data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+    return Matrix[Scalar[dtype]](mat_data^, nrows, ncols)
 
 
 # ===----------------------------------------------------------------------===#
@@ -95,8 +90,8 @@ def from_numpy[
 
 def to_numpy[
     dtype: DType, //
-](mat: Matrix[Scalar[dtype]]) raises -> PythonObject:
-    """Export a Matrix to a numpy ndarray.
+](a: MatrixView[Scalar[dtype], _]) raises -> PythonObject:
+    """Exports a matrix or view to a numpy ndarray.
 
     Data is always copied. The resulting numpy array is C-contiguous.
 
@@ -104,18 +99,21 @@ def to_numpy[
         dtype: The data type of the matrix elements.
 
     Args:
-        mat: The Matrix to export.
+        a: The matrix or view to export.
 
     Returns:
         A numpy ndarray (PythonObject) with the same shape and data.
+
+    Raises:
+        Error: If NumPy cannot be imported or has no such dtype.
 
     Example:
         ```mojo
         from linamo import matrix, to_numpy
 
         def main() raises:
-            var mat = matrix[DType.float64]([[1.0, 2.0], [3.0, 4.0]])
-            var np_arr = to_numpy(mat)
+            var a = matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
+            var np_arr = to_numpy(a)
         ```
     """
     var np = Python.import_module("numpy")
@@ -124,8 +122,8 @@ def to_numpy[
     var np_dtype = np.dtype(String(dtype))
 
     # Create a numpy array and copy data into it
-    var nrows = mat.nrows()
-    var ncols = mat.ncols()
+    var nrows = a.nrows()
+    var ncols = a.ncols()
     var result = np.zeros(nrows * ncols, dtype=np_dtype).reshape(nrows, ncols)
 
     # Get target pointer
@@ -134,16 +132,16 @@ def to_numpy[
     ]()
 
     # For C-contiguous matrix, straight memcpy
-    if mat.is_c_contiguous():
+    if a.is_c_contiguous():
         unsafe_memcpy(
-            dest=np_ptr, src=mat._data.unsafe_ptr(), count=nrows * ncols
+            dest=np_ptr,
+            src=a._data.unsafe_ptr().unsafe_offset(a.offset()),
+            count=nrows * ncols,
         )
     else:
         # General case: copy element by element
         for i in range(nrows):
             for j in range(ncols):
-                np_ptr[unsafe_offset=i * ncols + j] = mat._data[
-                    i * mat.row_stride() + j * mat.col_stride()
-                ]
+                np_ptr[unsafe_offset=i * ncols + j] = a[i, j]
 
     return result^

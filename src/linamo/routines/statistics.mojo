@@ -21,35 +21,37 @@ from decimo import BigInt, Numeric, Rootable
 from linamo.errors import ValueError
 from linamo.routines.functional import (
     accumulator_dtype,
-    apply_along_axis,
-    fold,
+    check_axis,
+    fold_axis,
+    fold_simd,
+    lane_count,
+    lane_view,
+    lanes_to_matrix,
+    sum_squares,
 )
 from linamo.traits.conjugable import Conjugable
+from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
+from linamo.utils.kernels import at, dot
 
 
 def _add_op[
-    dtype: DType
-](a: Scalar[accumulator_dtype[dtype]()], b: Scalar[dtype]) -> Scalar[
-    accumulator_dtype[dtype]()
-]:
-    """Adds an element to a running sum."""
-    return a + b.cast[accumulator_dtype[dtype]()]()
+    dtype: DType, w: Int
+](a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
+    return a + b
 
 
-def _sum_lane[
-    dtype: DType, origin: Origin[mut=False]
-](v: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
-    """Sums one lane. This is the kernel `apply_along_axis` calls per lane."""
-    return fold[func=_add_op[dtype]](
-        v, Scalar[accumulator_dtype[dtype]()](0)
-    ).cast[dtype]()
+def _sum_wide[
+    dtype: DType, //, acc_dtype: DType
+](a: MatrixView[Scalar[dtype], _]) -> Scalar[acc_dtype]:
+    """Sums every element in a dtype of its own."""
+    return fold_simd[func=_add_op[acc_dtype, ...]](a, Scalar[acc_dtype](0))
 
 
 def sum[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
+](a: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
     """Sums every element of a matrix or view.
 
     Parameters:
@@ -57,43 +59,73 @@ def sum[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to sum.
+        a: The matrix or view to sum.
 
     Returns:
         The sum of all elements, or zero if the operand is empty.
     """
-    return _sum_lane(m)
+    return _sum_wide[accumulator_dtype[dtype]()](a).cast[dtype]()
 
 
 def sum[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin]) raises -> T:
+](a: MatrixView[T, origin]) raises -> T:
     """Sums every element of a matrix or view.
 
-    The arbitrary-precision twin of the routine above. There is no `fold` here:
-    `fold` is written against `Scalar[dtype]`, and an element that carries its
-    own `__add__` needs the plain accumulation loop instead.
+    The overload for exact and complex elements, one addition at a time.
 
     Parameters:
         T: The type of the matrix elements.
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
 
     Returns:
         The sum of every element, or zero for an empty input.
     """
-    var accumulation = T.zero()
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            accumulation = accumulation + m[i, j]
-    return accumulation^
+    # A narrow complex sum is added up in float64, as a narrow real one is.
+    comptime if T == Complex[DType.float32]:
+        return rebind[T](
+            _sum_complex(rebind[MatrixView[Complex[DType.float32], origin]](a))
+        ).copy()
+    elif T == Complex[DType.float16]:
+        return rebind[T](
+            _sum_complex(rebind[MatrixView[Complex[DType.float16], origin]](a))
+        ).copy()
+    else:
+        var acc = T.zero()
+        for i in range(a.nrows()):
+            for j in range(a.ncols()):
+                acc = acc + a[i, j]
+        return acc^
+
+
+def _cast_complex[
+    d: DType, //, to: DType
+](a: MatrixView[Complex[d], _]) -> Matrix[Complex[to]]:
+    """Converts the real and imaginary parts to another dtype."""
+    var data = List[Complex[to]](capacity=a.size())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            ref z = a[i, j]
+            data.append(Complex[to](z.re().cast[to](), z.im().cast[to]()))
+    return Matrix(data^, a.nrows(), a.ncols())
+
+
+def _sum_complex[d: DType, //](a: MatrixView[Complex[d], _]) -> Complex[d]:
+    var re = Float64(0)
+    var im = Float64(0)
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            re += Float64(a[i, j].re())
+            im += Float64(a[i, j].im())
+    return Complex[d](re.cast[d](), im.cast[d]())
 
 
 def sum[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Sums along one axis.
@@ -103,7 +135,7 @@ def sum[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to sum.
+        a: The matrix or view to sum.
         axis: The dimension to remove. 0 sums down the columns and returns a
             `1 x ncols` matrix; 1 sums across the rows and returns `nrows x 1`.
 
@@ -113,41 +145,46 @@ def sum[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis == 0:
-        return apply_along_axis[axis=0, func=_sum_lane[dtype, origin]](m)
-    elif axis == 1:
-        return apply_along_axis[axis=1, func=_sum_lane[dtype, origin]](m)
-    raise ValueError(
-        function="sum(m, axis)",
-        message="Axis must be 0 or 1.",
+    check_axis(axis, "sum(a, axis)")
+    comptime wide = accumulator_dtype[dtype]()
+    return lanes_to_matrix[dtype](
+        fold_axis[func=_add_op[wide, ...]](a, axis, Scalar[wide](0)), axis
     )
 
 
 def sum[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
-    """Sums an exact or complex matrix along one axis."""
-    _check_axis("sum(m, axis)", axis)
-    var out = List[T]()
-    for lane in range(_lane_count(m.nrows(), m.ncols(), axis)):
-        var total = T.zero()
-        for k in range(_lane_len(m.nrows(), m.ncols(), axis)):
-            var p = _coords(m.ncols(), axis, lane, k)
-            total = total + m[p[0], p[1]]
-        out.append(total^)
-    return _lanes_to_matrix(out^, axis)
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
+    """Sums an exact or complex matrix along one axis.
+
+    Args:
+        a: The matrix or view to sum.
+        axis: The dimension reduced away: 0 for one sum per column, 1 for one
+            per row.
+
+    Returns:
+        A `1 x ncols` matrix for axis 0, `nrows x 1` for axis 1.
+
+    Raises:
+        ValueError: If `axis` is not 0 or 1.
+    """
+    check_axis(axis, "sum(a, axis)")
+    var sums = List[T]()
+    for k in range(lane_count(a, axis)):
+        sums.append(sum(lane_view(a, axis, k)))
+    return lanes_to_matrix(sums^, axis)
 
 
 # ===----------------------------------------------------------------------===#
 # Running sums
 # ===----------------------------------------------------------------------===#
 # A scan is not a fold: it produces one output per input rather than one per
-# lane, so it does not go through `apply_along_axis`. It gets its own walk.
+# lane, so it does not go through `apply_along_axis`.
 
 
 def cumsum[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
     """Returns the running sum over every element, in row-major order.
 
     Mirrors NumPy's `cumsum` with no axis: the matrix is read as if flattened
@@ -159,17 +196,17 @@ def cumsum[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to scan.
+        a: The matrix or view to scan.
 
     Returns:
         A new C-contiguous matrix of running sums.
     """
-    var result = Matrix[Scalar[dtype]](m.nrows(), m.ncols(), m.ncols(), 1)
+    var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
     var accumulation = Scalar[dtype](0)
     var k = 0
-    for i in range(m.nrows()):
-        for j in range(m.ncols()):
-            accumulation += m[i, j]
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            accumulation += a[i, j]
             result._data[k] = accumulation
             k += 1
     return result^
@@ -177,7 +214,7 @@ def cumsum[
 
 def cumsum[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Returns the running sum along one axis.
@@ -187,7 +224,7 @@ def cumsum[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to scan.
+        a: The matrix or view to scan.
         axis: The dimension to accumulate along. 0 runs down each column,
             1 runs across each row.
 
@@ -197,26 +234,22 @@ def cumsum[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    if axis != 0 and axis != 1:
-        raise ValueError(
-            function="cumsum(m, axis)",
-            message="Axis must be 0 or 1.",
-        )
+    check_axis(axis, "cumsum(a, axis)")
 
-    var result = Matrix[Scalar[dtype]](m.nrows(), m.ncols(), m.ncols(), 1)
+    var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
 
     if axis == 0:
-        for j in range(m.ncols()):
+        for j in range(a.ncols()):
             var accumulation = Scalar[dtype](0)
-            for i in range(m.nrows()):
-                accumulation += m[i, j]
-                result._data[i * m.ncols() + j] = accumulation
+            for i in range(a.nrows()):
+                accumulation += a[i, j]
+                result._data[i * a.ncols() + j] = accumulation
     else:
-        for i in range(m.nrows()):
+        for i in range(a.nrows()):
             var accumulation = Scalar[dtype](0)
-            for j in range(m.ncols()):
-                accumulation += m[i, j]
-                result._data[i * m.ncols() + j] = accumulation
+            for j in range(a.ncols()):
+                accumulation += a[i, j]
+                result._data[i * a.ncols() + j] = accumulation
 
     return result^
 
@@ -224,9 +257,8 @@ def cumsum[
 # ===----------------------------------------------------------------------===#
 # Moments: mean, variance, stddev
 # ===----------------------------------------------------------------------===#
-# All three walk a matrix lane by lane. `axis` is 0 or 1 as in `sum`, and the
-# private value `_ALL` stands for "every element, as a single lane", so the full
-# form and the per-axis form run through the same kernels.
+# The kernels `_mean` and `_variance` reduce one view, which is the whole matrix
+# or one lane of it.
 #
 # Element types. A floating-point scalar takes the `Scalar[dtype]` overloads.
 # Any other `Numeric` element takes the generic ones, except `BInt`: its
@@ -239,14 +271,11 @@ def cumsum[
 # `(x - mu)^2`, which is complex and can cancel. `_mul_conj` is the one place
 # that asks whether the element conjugates.
 
-comptime _ALL = -1
-"""The `axis` value the lane kernels read as "the whole matrix"."""
-
 
 def _check_float[dtype: DType]():
     comptime assert dtype.is_floating_point(), (
         "Statistics need a floating-point element type: an integer division"
-        " truncates. Convert first, e.g. `m.astype[Float64]()`."
+        " truncates. Convert first, e.g. `a.astype[Float64]()`."
     )
 
 
@@ -256,51 +285,6 @@ def _check_divides[T: AnyType]():
         " mean would be silently wrong. Build the matrix over `Decimal` or a"
         " floating-point type instead."
     )
-
-
-def _check_axis(function: String, axis: Int) raises:
-    if axis != 0 and axis != 1:
-        raise ValueError(function=function, message="Axis must be 0 or 1.")
-
-
-def _lane_count(nrows: Int, ncols: Int, axis: Int) -> Int:
-    """Returns how many lanes `axis` divides a matrix into."""
-    if axis == 0:
-        return ncols
-    elif axis == 1:
-        return nrows
-    return 1
-
-
-def _lane_len(nrows: Int, ncols: Int, axis: Int) -> Int:
-    """Returns how many elements each lane holds."""
-    if axis == 0:
-        return nrows
-    elif axis == 1:
-        return ncols
-    return nrows * ncols
-
-
-def _coords(ncols: Int, axis: Int, lane: Int, k: Int) -> Tuple[Int, Int]:
-    """Returns the `(row, col)` of element `k` of a lane."""
-    if axis == 0:
-        return (k, lane)
-    elif axis == 1:
-        return (lane, k)
-    return (k // ncols, k % ncols)
-
-
-def _lanes_to_matrix[
-    T: Copyable & Deinitable
-](var data: List[T], axis: Int) -> Matrix[T]:
-    """Shapes one value per lane as `1 x n` for `axis=0`, `n x 1` for `axis=1`.
-    """
-    var n = len(data)
-    if axis == 0:
-        return Matrix[T](
-            buffer=data^, nrows=1, ncols=n, row_stride=n, col_stride=1
-        )
-    return Matrix[T](buffer=data^, nrows=n, ncols=1, row_stride=1, col_stride=1)
 
 
 def _check_dof(function: String, n: Int, ddof: Int) raises:
@@ -341,100 +325,57 @@ def _mul_conj[T: Numeric](a: T, b: T) raises -> T:
         return a * b
 
 
-# --- Lane kernels: floating-point scalars ------------------------------------
-
-
-def _mean_lane[
-    dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int, lane: Int) raises -> Float64:
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    if n == 0:
+def _count(v: MatrixView) raises -> Int:
+    """Returns the number of elements to average, which may not be zero."""
+    if v.size() == 0:
         raise ValueError(
             function="mean()",
             message="Cannot take the mean of an empty matrix.",
         )
-    var acc = Float64(0)
-    for k in range(n):
-        var ij = _coords(m.ncols(), axis, lane, k)
-        acc += Float64(m[ij[0], ij[1]])
-    return acc / Float64(n)
+    return v.size()
 
 
-def _variance_lane[
-    dtype: DType, origin: Origin[mut=False], //
-](
-    m: MatrixView[Scalar[dtype], origin], axis: Int, lane: Int, ddof: Int
-) raises -> Float64:
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    _check_dof("variance()", n, ddof)
-    var mu = _mean_lane(m, axis, lane)
-    var acc = Float64(0)
-    for k in range(n):
-        var ij = _coords(m.ncols(), axis, lane, k)
-        var dev = Float64(m[ij[0], ij[1]]) - mu
-        acc += dev * dev
-    return acc / Float64(n - ddof)
+def _mean[dtype: DType, //](v: MatrixView[Scalar[dtype], _]) raises -> Float64:
+    return _sum_wide[DType.float64](v) / Float64(_count(v))
 
 
-# --- Lane kernels: Numeric elements -------------------------------------------
-
-
-def _mean_lane[
-    T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int, lane: Int) raises -> T:
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    if n == 0:
-        raise ValueError(
-            function="mean()",
-            message="Cannot take the mean of an empty matrix.",
+def _mean[T: Numeric, //](v: MatrixView[T, _]) raises -> T:
+    # Neither the sum nor the count need fit in a half-precision number.
+    comptime if T == Complex[DType.float16]:
+        comptime Half = Complex[DType.float16]
+        var wide = _cast_complex[DType.float64](
+            rebind[MatrixView[Half, v.origin]](v)
         )
-    var acc = T.zero()
-    for k in range(n):
-        var ij = _coords(m.ncols(), axis, lane, k)
-        acc = acc + m[ij[0], ij[1]]
-    return acc / _from_count[T](n)
+        var m = _mean(wide.view())
+        return rebind[T](
+            Half(m.re().cast[DType.float16](), m.im().cast[DType.float16]())
+        ).copy()
+    return sum(v.as_imm()) / _from_count[T](_count(v))
 
 
-def _variance_lane[
-    T: Numeric,
-    origin: Origin[mut=False],
-    //,
-](m: MatrixView[T, origin], axis: Int, lane: Int, ddof: Int) raises -> T:
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    _check_dof("variance()", n, ddof)
-    var mu = _mean_lane(m, axis, lane)
-    var acc = T.zero()
-    for k in range(n):
-        var ij = _coords(m.ncols(), axis, lane, k)
-        var dev = m[ij[0], ij[1]] - mu
-        acc = acc + _mul_conj(dev, dev)
-    return acc / _from_count[T](n - ddof)
+def _variance[
+    dtype: DType, //
+](v: MatrixView[Scalar[dtype], _], ddof: Int) raises -> Float64:
+    _check_dof("variance()", v.size(), ddof)
+    return sum_squares(v, _mean(v)) / Float64(v.size() - ddof)
 
 
-def _variance_axis[
-    T: Numeric,
-    origin: Origin[mut=False],
-    //,
-](m: MatrixView[T, origin], axis: Int, ddof: Int) raises -> Matrix[T]:
-    _check_axis("variance(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[T](capacity=lanes)
-    for lane in range(lanes):
-        data.append(_variance_lane(m, axis, lane, ddof))
-    return _lanes_to_matrix(data^, axis)
-
-
-def _std_axis[
-    T: Numeric & Rootable,
-    origin: Origin[mut=False],
-    //,
-](m: MatrixView[T, origin], axis: Int, ddof: Int) raises -> Matrix[T]:
-    _check_axis("stddev(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[T](capacity=lanes)
-    for lane in range(lanes):
-        data.append(_variance_lane(m, axis, lane, ddof).sqrt())
-    return _lanes_to_matrix(data^, axis)
+def _variance[T: Numeric, //](v: MatrixView[T, _], ddof: Int) raises -> T:
+    _check_dof("variance()", v.size(), ddof)
+    comptime if T == Complex[DType.float16]:
+        comptime Half = Complex[DType.float16]
+        var wide = _cast_complex[DType.float64](
+            rebind[MatrixView[Half, v.origin]](v)
+        )
+        var s = _variance(wide.view(), ddof)
+        return rebind[T](Half(s.re().cast[DType.float16]())).copy()
+    var mu = _mean(v)
+    var squares = List[T](capacity=v.size())
+    for i in range(v.nrows()):
+        for j in range(v.ncols()):
+            var dev = v[i, j] - mu
+            squares.append(_mul_conj(dev, dev))
+    return sum(lanes_to_matrix(squares^, 0)) / _from_count[T](v.size() - ddof)
 
 
 # --- mean ---------------------------------------------------------------------
@@ -442,7 +383,7 @@ def _std_axis[
 
 def mean[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
+](a: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
     """Returns the arithmetic mean of every element.
 
     Parameters:
@@ -450,7 +391,7 @@ def mean[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to average.
+        a: The matrix or view to average.
 
     Returns:
         The mean of all elements.
@@ -459,12 +400,12 @@ def mean[
         ValueError: If the operand is empty.
     """
     _check_float[dtype]()
-    return Scalar[dtype](_mean_lane(m, _ALL, 0))
+    return Scalar[dtype](_mean(a))
 
 
 def mean[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
+](a: MatrixView[Scalar[dtype], origin], axis: Int) raises -> Matrix[
     Scalar[dtype]
 ]:
     """Returns the mean along one axis.
@@ -474,7 +415,7 @@ def mean[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to average.
+        a: The matrix or view to average.
         axis: The dimension to remove. 0 averages down the columns and returns
             a `1 x ncols` matrix; 1 averages across the rows and returns
             `nrows x 1`.
@@ -486,17 +427,22 @@ def mean[
         ValueError: If `axis` is neither 0 nor 1, or a lane is empty.
     """
     _check_float[dtype]()
-    _check_axis("mean(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[Scalar[dtype]](capacity=lanes)
-    for lane in range(lanes):
-        data.append(Scalar[dtype](_mean_lane(m, axis, lane)))
-    return _lanes_to_matrix(data^, axis)
+    check_axis(axis, "mean(a, axis)")
+    var n = a.size() // max(lane_count(a, axis), 1)
+    var means = fold_axis[func=_add_op[DType.float64, ...]](a, axis, Float64(0))
+    if n == 0 and len(means) > 0:
+        raise ValueError(
+            function="mean(a, axis)",
+            message="Cannot take the mean of an empty matrix.",
+        )
+    for i in range(len(means)):
+        means[i] /= Float64(n)
+    return lanes_to_matrix[dtype](means^, axis)
 
 
 def mean[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin]) raises -> T:
+](a: MatrixView[T, origin]) raises -> T:
     """Returns the arithmetic mean of every element.
 
     The `Numeric` twin of the routine above, for `Decimal`, `Dec128` and the
@@ -507,7 +453,7 @@ def mean[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to average.
+        a: The matrix or view to average.
 
     Returns:
         The mean of all elements.
@@ -516,12 +462,12 @@ def mean[
         ValueError: If the operand is empty.
     """
     _check_divides[T]()
-    return _mean_lane(m, _ALL, 0)
+    return _mean(a)
 
 
 def mean[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
+](a: MatrixView[T, origin], axis: Int) raises -> Matrix[T]:
     """Returns the mean along one axis.
 
     Parameters:
@@ -529,8 +475,8 @@ def mean[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to average.
-        axis: The dimension to remove, as in `sum(m, axis)`.
+        a: The matrix or view to average.
+        axis: The dimension to remove, as in `sum(a, axis)`.
 
     Returns:
         A new matrix holding one mean per lane.
@@ -539,12 +485,11 @@ def mean[
         ValueError: If `axis` is neither 0 nor 1, or a lane is empty.
     """
     _check_divides[T]()
-    _check_axis("mean(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[T](capacity=lanes)
-    for lane in range(lanes):
-        data.append(_mean_lane(m, axis, lane))
-    return _lanes_to_matrix(data^, axis)
+    check_axis(axis, "mean(a, axis)")
+    var data = List[T](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        data.append(_mean(lane_view(a, axis, k)))
+    return lanes_to_matrix(data^, axis)
 
 
 # --- variance -----------------------------------------------------------------
@@ -553,7 +498,7 @@ def mean[
 
 def variance[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], *, ddof: Int = 0) raises -> Scalar[
+](a: MatrixView[Scalar[dtype], origin], *, ddof: Int = 0) raises -> Scalar[
     dtype
 ]:
     """Returns the variance of every element: `sum((x - mean)^2) / (n - ddof)`.
@@ -566,7 +511,7 @@ def variance[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         ddof: Delta degrees of freedom, subtracted from the element count.
 
     Returns:
@@ -576,13 +521,13 @@ def variance[
         ValueError: If `n - ddof` is not positive.
     """
     _check_float[dtype]()
-    return Scalar[dtype](_variance_lane(m, _ALL, 0, ddof))
+    return Scalar[dtype](_variance(a, ddof))
 
 
 def variance[
     dtype: DType, origin: Origin[mut=False], //
 ](
-    m: MatrixView[Scalar[dtype], origin], axis: Int, *, ddof: Int = 0
+    a: MatrixView[Scalar[dtype], origin], axis: Int, *, ddof: Int = 0
 ) raises -> Matrix[Scalar[dtype]]:
     """Returns the variance along one axis.
 
@@ -591,8 +536,8 @@ def variance[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
+        a: The matrix or view to reduce.
+        axis: The dimension to remove, as in `sum(a, axis)`.
         ddof: Delta degrees of freedom, subtracted from the lane length.
 
     Returns:
@@ -603,17 +548,16 @@ def variance[
             positive.
     """
     _check_float[dtype]()
-    _check_axis("variance(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[Scalar[dtype]](capacity=lanes)
-    for lane in range(lanes):
-        data.append(Scalar[dtype](_variance_lane(m, axis, lane, ddof)))
-    return _lanes_to_matrix(data^, axis)
+    check_axis(axis, "variance(a, axis)")
+    var data = List[Scalar[dtype]](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        data.append(Scalar[dtype](_variance(lane_view(a, axis, k), ddof)))
+    return lanes_to_matrix(data^, axis)
 
 
 def variance[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
+](a: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
     """Returns the variance of every element.
 
     Parameters:
@@ -621,7 +565,7 @@ def variance[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         ddof: Delta degrees of freedom, subtracted from the element count.
 
     Returns:
@@ -631,12 +575,12 @@ def variance[
         ValueError: If `n - ddof` is not positive.
     """
     _check_divides[T]()
-    return _variance_lane(m, _ALL, 0, ddof)
+    return _variance(a, ddof)
 
 
 def variance[
     T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
+](a: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
     """Returns the variance along one axis.
 
     Parameters:
@@ -644,8 +588,8 @@ def variance[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
+        a: The matrix or view to reduce.
+        axis: The dimension to remove, as in `sum(a, axis)`.
         ddof: Delta degrees of freedom, subtracted from the lane length.
 
     Returns:
@@ -656,7 +600,11 @@ def variance[
             positive.
     """
     _check_divides[T]()
-    return _variance_axis(m, axis, ddof)
+    check_axis(axis, "variance(a, axis)")
+    var data = List[T](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        data.append(_variance(lane_view(a, axis, k), ddof))
+    return lanes_to_matrix(data^, axis)
 
 
 # --- stddev -------------------------------------------------------------------
@@ -666,7 +614,7 @@ def variance[
 
 def stddev[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], *, ddof: Int = 0) raises -> Scalar[
+](a: MatrixView[Scalar[dtype], origin], *, ddof: Int = 0) raises -> Scalar[
     dtype
 ]:
     """Returns the standard deviation of every element, `sqrt(variance)`.
@@ -676,7 +624,7 @@ def stddev[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         ddof: Delta degrees of freedom, as in `variance`.
 
     Returns:
@@ -686,13 +634,13 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_float[dtype]()
-    return Scalar[dtype](sqrt(_variance_lane(m, _ALL, 0, ddof)))
+    return Scalar[dtype](sqrt(_variance(a, ddof)))
 
 
 def stddev[
     dtype: DType, origin: Origin[mut=False], //
 ](
-    m: MatrixView[Scalar[dtype], origin], axis: Int, *, ddof: Int = 0
+    a: MatrixView[Scalar[dtype], origin], axis: Int, *, ddof: Int = 0
 ) raises -> Matrix[Scalar[dtype]]:
     """Returns the standard deviation along one axis.
 
@@ -701,8 +649,8 @@ def stddev[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
+        a: The matrix or view to reduce.
+        axis: The dimension to remove, as in `sum(a, axis)`.
         ddof: Delta degrees of freedom, as in `variance`.
 
     Returns:
@@ -713,17 +661,16 @@ def stddev[
             positive.
     """
     _check_float[dtype]()
-    _check_axis("stddev(m, axis)", axis)
-    var lanes = _lane_count(m.nrows(), m.ncols(), axis)
-    var data = List[Scalar[dtype]](capacity=lanes)
-    for lane in range(lanes):
-        data.append(Scalar[dtype](sqrt(_variance_lane(m, axis, lane, ddof))))
-    return _lanes_to_matrix(data^, axis)
+    check_axis(axis, "stddev(a, axis)")
+    var data = List[Scalar[dtype]](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        data.append(Scalar[dtype](sqrt(_variance(lane_view(a, axis, k), ddof))))
+    return lanes_to_matrix(data^, axis)
 
 
 def stddev[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
+](a: MatrixView[T, origin], *, ddof: Int = 0) raises -> T:
     """Returns the standard deviation of every element.
 
     Parameters:
@@ -731,7 +678,7 @@ def stddev[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
+        a: The matrix or view to reduce.
         ddof: Delta degrees of freedom, as in `variance`.
 
     Returns:
@@ -741,12 +688,12 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_divides[T]()
-    return _variance_lane(m, _ALL, 0, ddof).sqrt()
+    return _variance(a, ddof).sqrt()
 
 
 def stddev[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
+](a: MatrixView[T, origin], axis: Int, *, ddof: Int = 0) raises -> Matrix[T]:
     """Returns the standard deviation along one axis.
 
     Parameters:
@@ -754,8 +701,8 @@ def stddev[
         origin: The origin of the operand.
 
     Args:
-        m: The matrix or view to reduce.
-        axis: The dimension to remove, as in `sum(m, axis)`.
+        a: The matrix or view to reduce.
+        axis: The dimension to remove, as in `sum(a, axis)`.
         ddof: Delta degrees of freedom, as in `variance`.
 
     Returns:
@@ -766,7 +713,11 @@ def stddev[
             positive.
     """
     _check_divides[T]()
-    return _std_axis(m, axis, ddof)
+    check_axis(axis, "stddev(a, axis)")
+    var data = List[T](capacity=lane_count(a, axis))
+    for k in range(lane_count(a, axis)):
+        data.append(_variance(lane_view(a, axis, k), ddof).sqrt())
+    return lanes_to_matrix(data^, axis)
 
 
 # ===----------------------------------------------------------------------===#
@@ -784,72 +735,19 @@ def stddev[
 # the result is symmetric for a real element and Hermitian for a complex one.
 
 
-def _centred[
-    T: Numeric, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], axis: Int) raises -> List[T]:
-    """Returns the data with each variable's mean subtracted, variable-major."""
-    var p = _lane_count(m.nrows(), m.ncols(), axis)
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    var c = List[T](capacity=p * n)
-    for i in range(p):
-        var mu = _mean_lane(m, axis, i)
-        for k in range(n):
-            var ij = _coords(m.ncols(), axis, i, k)
-            c.append(m[ij[0], ij[1]] - mu)
-    return c^
-
-
-def _cov_core[
-    T: Numeric,
-    origin: Origin[mut=False],
-    //,
-](m: MatrixView[T, origin], rowvar: Bool, ddof: Int) raises -> Matrix[T]:
-    var axis = 1 if rowvar else 0
-    var p = _lane_count(m.nrows(), m.ncols(), axis)
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
-    _check_dof("cov()", n, ddof)
-    var c = _centred(m, axis)
-    var denom = _from_count[T](n - ddof)
-    var data = List[T](capacity=p * p)
-    for i in range(p):
-        for j in range(p):
-            var acc = T.zero()
-            for k in range(n):
-                acc = acc + _mul_conj(c[i * n + k], c[j * n + k])
-            data.append(acc / denom)
-    return Matrix[T](buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1)
-
-
-def _corrcoef_core[
-    T: Numeric & Rootable,
-    origin: Origin[mut=False],
-    //,
-](m: MatrixView[T, origin], rowvar: Bool) raises -> Matrix[T]:
-    var c = _cov_core(m, rowvar, 1)
-    var p = c.nrows()
-    var sd = List[T](capacity=p)
-    for i in range(p):
-        sd.append(c[i, i].sqrt())
-    var data = List[T](capacity=p * p)
-    for i in range(p):
-        for j in range(p):
-            data.append(c[i, j] / sd[i] / sd[j])
-    return Matrix[T](buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1)
-
-
 def cov[
     dtype: DType, origin: Origin[mut=False], //
 ](
-    m: MatrixView[Scalar[dtype], origin], rowvar: Bool = False, *, ddof: Int = 1
+    a: MatrixView[Scalar[dtype], origin], *, rowvar: Bool = False, ddof: Int = 1
 ) raises -> Matrix[Scalar[dtype]]:
-    """Returns the covariance matrix of the variables in `m`.
+    """Returns the covariance matrix of the variables in `a`.
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
         origin: The origin of the operand.
 
     Args:
-        m: The data. Each column is a variable and each row an observation,
+        a: The data. Each column is a variable and each row an observation,
             unless `rowvar` is set.
         rowvar: If True, each row is a variable instead, as in NumPy's default.
         ddof: Delta degrees of freedom. The default 1 gives the unbiased
@@ -863,46 +761,41 @@ def cov[
             positive.
     """
     _check_float[dtype]()
-    var axis = 1 if rowvar else 0
-    var p = _lane_count(m.nrows(), m.ncols(), axis)
-    var n = _lane_len(m.nrows(), m.ncols(), axis)
+    # One variable per row, each centred on its mean.
+    var x = a.to_matrix() if rowvar else a.transpose()
+    var p = x.nrows()
+    var n = x.ncols()
     _check_dof("cov()", n, ddof)
-
     var c = List[Float64](capacity=p * n)
     for i in range(p):
-        var mu = _mean_lane(m, axis, i)
+        var mu = _mean(x[i, :])
         for k in range(n):
-            var ij = _coords(m.ncols(), axis, i, k)
-            c.append(Float64(m[ij[0], ij[1]]) - mu)
+            c.append(Float64(x[i, k]) - mu)
 
     # Symmetric, so each off-diagonal pair is computed once.
     var denom = Float64(n - ddof)
     var data = List[Scalar[dtype]](length=p * p, fill=0)
     for i in range(p):
         for j in range(i, p):
-            var acc = Float64(0)
-            for k in range(n):
-                acc += c[i * n + k] * c[j * n + k]
-            data[i * p + j] = Scalar[dtype](acc / denom)
+            var total = dot(at(c, i * n), at(c, j * n), n)
+            data[i * p + j] = Scalar[dtype](total / denom)
             data[j * p + i] = data[i * p + j]
-    return Matrix[Scalar[dtype]](
-        buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1
-    )
+    return Matrix[Scalar[dtype]](data^, p, p)
 
 
 def cov[
     T: Numeric, origin: Origin[mut=False], //
 ](
-    m: MatrixView[T, origin], rowvar: Bool = False, *, ddof: Int = 1
+    a: MatrixView[T, origin], *, rowvar: Bool = False, ddof: Int = 1
 ) raises -> Matrix[T]:
-    """Returns the covariance matrix of the variables in `m`.
+    """Returns the covariance matrix of the variables in `a`.
 
     Parameters:
         T: The type of the matrix elements.
         origin: The origin of the operand.
 
     Args:
-        m: The data, one variable per column unless `rowvar` is set.
+        a: The data, one variable per column unless `rowvar` is set.
         rowvar: If True, each row is a variable instead.
         ddof: Delta degrees of freedom; 1 by default.
 
@@ -913,17 +806,48 @@ def cov[
         ValueError: If the number of observations minus `ddof` is not
             positive.
     """
+    # A narrow complex matrix is worked out in float64, as a narrow real one is.
+    comptime for d in [DType.float16, DType.float32]:
+        comptime if T == Complex[d]:
+            var wide = _cast_complex[DType.float64](
+                rebind[MatrixView[Complex[d], origin]](a)
+            )
+            return rebind_var[Matrix[T]](
+                _cast_complex[d](_cov(wide, rowvar=rowvar, ddof=ddof))
+            )
+    return _cov(a, rowvar=rowvar, ddof=ddof)
+
+
+def _cov[
+    T: Numeric, //
+](a: MatrixView[T, _], *, rowvar: Bool, ddof: Int) raises -> Matrix[T]:
     _check_divides[T]()
-    return _cov_core(m, rowvar, ddof)
+    var x = a.to_matrix() if rowvar else a.transpose()
+    var p = x.nrows()
+    var n = x.ncols()
+    _check_dof("cov()", n, ddof)
+    for i in range(p):
+        var mu = _mean(x[i, :])
+        for k in range(n):
+            x[i, k] = x[i, k] - mu
+    var denom = _from_count[T](n - ddof)
+    var data = List[T](capacity=p * p)
+    for i in range(p):
+        for j in range(p):
+            var acc = T.zero()
+            for k in range(n):
+                acc = acc + _mul_conj(x[i, k], x[j, k])
+            data.append(acc / denom)
+    return Matrix[T](data^, p, p)
 
 
 # TODO: consider adding Spearman correlation matrix
 def corrcoef[
     dtype: DType, origin: Origin[mut=False], //
-](m: MatrixView[Scalar[dtype], origin], rowvar: Bool = False) raises -> Matrix[
-    Scalar[dtype]
-]:
-    """Returns the Pearson correlation matrix of the variables in `m`.
+](
+    a: MatrixView[Scalar[dtype], origin], *, rowvar: Bool = False
+) raises -> Matrix[Scalar[dtype]]:
+    """Returns the Pearson correlation matrix of the variables in `a`.
 
     Entry `[i, j]` is `cov[i, j] / sqrt(cov[i, i] * cov[j, j])`, clipped to
     `[-1, 1]` against rounding as NumPy does. A variable with zero variance
@@ -934,7 +858,7 @@ def corrcoef[
         origin: The origin of the operand.
 
     Args:
-        m: The data, one variable per column unless `rowvar` is set.
+        a: The data, one variable per column unless `rowvar` is set.
         rowvar: If True, each row is a variable instead.
 
     Returns:
@@ -943,9 +867,10 @@ def corrcoef[
     Raises:
         ValueError: If there are fewer than two observations.
     """
-    var c = cov(m, rowvar, ddof=1)
+    # A covariance can leave the range of a narrow type. A correlation cannot.
+    var c = cov(a.astype[Float64](), rowvar=rowvar, ddof=1)
     var p = c.nrows()
-    var sd = List[Scalar[dtype]](capacity=p)
+    var sd = List[Float64](capacity=p)
     for i in range(p):
         sd.append(sqrt(c[i, i]))
     var data = List[Scalar[dtype]](capacity=p * p)
@@ -956,23 +881,21 @@ def corrcoef[
                 r = 1
             elif r < -1:
                 r = -1
-            data.append(r)
-    return Matrix[Scalar[dtype]](
-        buffer=data^, nrows=p, ncols=p, row_stride=p, col_stride=1
-    )
+            data.append(Scalar[dtype](r))
+    return Matrix[Scalar[dtype]](data^, p, p)
 
 
 def corrcoef[
     T: Numeric & Rootable, origin: Origin[mut=False], //
-](m: MatrixView[T, origin], rowvar: Bool = False) raises -> Matrix[T]:
-    """Returns the Pearson correlation matrix of the variables in `m`.
+](a: MatrixView[T, origin], *, rowvar: Bool = False) raises -> Matrix[T]:
+    """Returns the Pearson correlation matrix of the variables in `a`.
 
     Parameters:
         T: The type of the matrix elements.
         origin: The origin of the operand.
 
     Args:
-        m: The data, one variable per column unless `rowvar` is set.
+        a: The data, one variable per column unless `rowvar` is set.
         rowvar: If True, each row is a variable instead.
 
     Returns:
@@ -982,5 +905,29 @@ def corrcoef[
         ValueError: If there are fewer than two observations.
         ZeroDivisionError: If a variable has zero variance.
     """
+    # A narrow complex matrix is worked out in float64, as a narrow real one is.
+    comptime for d in [DType.float16, DType.float32]:
+        comptime if T == Complex[d]:
+            var wide = _cast_complex[DType.float64](
+                rebind[MatrixView[Complex[d], origin]](a)
+            )
+            return rebind_var[Matrix[T]](
+                _cast_complex[d](_corrcoef(wide, rowvar=rowvar))
+            )
+    return _corrcoef(a, rowvar=rowvar)
+
+
+def _corrcoef[
+    T: Numeric & Rootable, //
+](a: MatrixView[T, _], *, rowvar: Bool) raises -> Matrix[T]:
     _check_divides[T]()
-    return _corrcoef_core(m, rowvar)
+    var c = _cov(a, rowvar=rowvar, ddof=1)
+    var p = c.nrows()
+    var sd = List[T](capacity=p)
+    for i in range(p):
+        sd.append(c[i, i].sqrt())
+    var data = List[T](capacity=p * p)
+    for i in range(p):
+        for j in range(p):
+            data.append(c[i, j] / sd[i] / sd[j])
+    return Matrix[T](data^, p, p)

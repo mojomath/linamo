@@ -8,33 +8,20 @@ from std.complex import ComplexScalar
 from decimo import Numeric, Parsable, Rootable
 
 from linamo.errors import ValueError
-from linamo.traits.conjugable import Conjugable
+from linamo.traits.conjugable import Conjugable, HasMagnitude
 
 
-# This type carries no arithmetic of its own. Every operator below forwards to
-# `std.complex.ComplexSIMD`, which is where complex multiplication, division and
-# the magnitude actually live and where they should stay.
-#
-# What the wrapper exists for is a single line the stdlib could not have
-# written. `ComplexSIMD` declares `(Equatable, TrivialRegisterPassable,
-# Writable, _Expable)`. It does not declare `Numeric`, because `Numeric` is
-# decimo's trait and was written afterwards. Mojo's conformance is nominal
-# (declared where the struct is) so no amount of code in Linamo can add it to
-# a type in the stdlib. The same rule that forced `Numeric` into decimo rather
-# than here forces this newtype.
-#
-# The trade is worth making precisely once. Sixty-four places in this library
-# are gated on `conforms_to(T, Numeric)`: twenty-eight routines and thirty-six
-# methods on `Matrix` and `MatrixView`. Declaring the trait once opens all
-# of them, and opens every routine added to that tier later. The alternative
-# (naming `ComplexScalar[d]` in an overload of each) also works, and needs no
-# wrapper, but it needs sixty-four complex twins now and one more with every
-# routine after.
+# Every operator below forwards to `std.complex.ComplexSIMD`. The wrapper exists
+# because `ComplexSIMD` cannot be declared `Numeric` from here: the type belongs
+# to the standard library and the trait to Decimo, and Mojo takes a conformance
+# only where the type is defined. With the declaration, every routine written
+# for `Numeric` works on complex matrices.
 struct Complex[d: DType](
     Conjugable,
     Copyable,
     Deinitable,
     Equatable,
+    HasMagnitude,
     Movable,
     Numeric,
     Parsable,
@@ -158,6 +145,23 @@ struct Complex[d: DType](
             `re*re + im*im`.
         """
         return self._value.squared_norm()
+
+    @always_inline
+    def larger_than(self, other: Self) -> Bool:
+        """Returns whether this value is the larger one, by `|re| + |im|`.
+
+        The sum is within a factor of `sqrt(2)` of the magnitude and needs
+        neither a square root nor a square that could overflow. LAPACK chooses
+        its pivots the same way.
+
+        Args:
+            other: The value to compare with.
+
+        Returns:
+            True if this value is larger, or holds a NaN.
+        """
+        var size = abs(self.re()) + abs(self.im())
+        return size > abs(other.re()) + abs(other.im()) or size != size
 
     # [Mojo Miji]
     # No `__abs__`, so no `abs(z)`. The stdlib's `Absable` requires the result

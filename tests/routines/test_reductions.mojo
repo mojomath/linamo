@@ -397,11 +397,9 @@ def test_argsort_puts_nans_last_and_stays_stable() raises:
 # ===----------------------------------------------------------------------===#
 
 
-def _count_positive[
-    dtype: DType, origin: Origin[mut=False]
-](v: la.MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
+def _count_positive(v: la.ReadView[Float64, _]) -> Float64:
     """A lane kernel that is not a fold, to show the applier is general."""
-    var n = Scalar[dtype](0)
+    var n = 0.0
     for i in range(v.nrows()):
         for j in range(v.ncols()):
             if v[i, j] > 0:
@@ -411,13 +409,19 @@ def _count_positive[
 
 def test_apply_along_axis_with_a_custom_kernel() raises:
     var a = la.matrix[Float64]([[1.0, -1.0, 2.0], [-3.0, -4.0, 5.0]])
-    var r = apply_along_axis[
-        axis=1, func=_count_positive[DType.float64, type_of(a.view()).origin]
-    ](a.view())
+    var r = apply_along_axis[axis=1, func=_count_positive](a)
     testing.assert_equal(r.nrows(), 2)
     testing.assert_equal(r.ncols(), 1)
     testing.assert_equal(r[0, 0], 2.0)
     testing.assert_equal(r[1, 0], 1.0)
+
+
+def test_sort_inplace_of_a_writable_view() raises:
+    var a = la.matrix[Float64]([[3, 1, 2], [9, 8, 7]])
+    la.sort_inplace(a.view_mut(0, Slice(0, 3)), 1)
+    testing.assert_equal(a[0, 0], 1)
+    testing.assert_equal(a[0, 2], 3)
+    testing.assert_equal(a[1, 0], 9)
 
 
 def main() raises:

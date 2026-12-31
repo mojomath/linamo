@@ -10,11 +10,13 @@ from decimo import BigInt, Numeric, Rootable
 from linamo.errors import ValueError
 import linamo.routines.math
 
-from linamo.routines.functional import accumulator_dtype
-from linamo.traits.conjugable import Conjugable
+from linamo.routines.functional import accumulator_dtype, sum_squares
+from linamo.traits.conjugable import Conjugable, HasMagnitude
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
+from linamo.utils.element import dtype_of
+from linamo.utils.kernels import add_scaled, at, dot, rotate
 
 # ===---------------------------------------------------------------------- ===#
 # Transpose
@@ -22,8 +24,8 @@ from linamo.types.matrix_view import MatrixView
 
 
 def transpose[
-    T: Copyable & Deinitable, origin: Origin, //
-](view: MatrixView[T, origin]) raises Never -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _]) raises Never -> Matrix[T]:
     """Returns the transpose of a matrix view.
 
     The result is always stored in row-major (C) order regardless of the
@@ -37,27 +39,20 @@ def transpose[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
-        view: The matrix or view to transpose.
+        a: The matrix or view to transpose.
 
     Returns:
         A new C-contiguous matrix with the rows and columns exchanged.
     """
-    var nrows = view.ncols()  # transposed
-    var ncols = view.nrows()  # transposed
+    var nrows = a.ncols()  # transposed
+    var ncols = a.nrows()  # transposed
     var data = List[T](capacity=nrows * ncols)
     for i in range(nrows):
         for j in range(ncols):
-            data.append(view[j, i].copy())
-    return Matrix[T](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+            data.append(a[j, i].copy())
+    return Matrix[T](data^, nrows, ncols)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -75,8 +70,8 @@ def transpose[
 
 
 def conj_transpose[
-    T: Copyable & Deinitable, origin: Origin, //
-](view: MatrixView[T, origin]) raises Never -> Matrix[T]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _]) raises Never -> Matrix[T]:
     """Returns the conjugate transpose of a matrix view.
 
     Element `[i, j]` of the result is the conjugate of element `[j, i]` of the
@@ -85,58 +80,54 @@ def conj_transpose[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
 
     Args:
-        view: The matrix or view to transpose.
+        a: The matrix or view to transpose.
 
     Returns:
         A new C-contiguous matrix, transposed and conjugated.
     """
-    var nrows = view.ncols()  # transposed
-    var ncols = view.nrows()  # transposed
+    var nrows = a.ncols()  # transposed
+    var ncols = a.nrows()  # transposed
     var data = List[T](capacity=nrows * ncols)
     for i in range(nrows):
         for j in range(ncols):
             comptime if conforms_to(T, Conjugable):
-                data.append(view[j, i].conj())
+                data.append(a[j, i].conj())
             else:
-                data.append(view[j, i].copy())
-    return Matrix[T](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=ncols,
-        col_stride=1,
-    )
+                data.append(a[j, i].copy())
+    return Matrix[T](data^, nrows, ncols)
 
 
 def trace[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
-    """Computes the trace (sum of diagonal elements) of a square matrix view."""
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="trace()",
-            message="Matrix must be square to compute trace.",
-        )
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises -> Scalar[dtype]:
+    """Computes the trace, the sum of the diagonal elements.
+
+    Args:
+        a: A square matrix or view.
+
+    Returns:
+        The trace.
+
+    Raises:
+        ValueError: If the matrix is not square.
+    """
+    _check_square(a, "trace()")
     var result: Scalar[dtype] = 0
-    for i in range(view.nrows()):
-        result += view[i, i]
+    for i in range(a.nrows()):
+        result += a[i, i]
     return result
 
 
-def trace[
-    T: Numeric, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> T:
+def trace[T: Numeric, //](a: MatrixView[T, _]) raises -> T:
     """Computes the trace (sum of diagonal elements) of a square matrix view.
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to reduce. Must be square.
+        a: The matrix or view to reduce. Must be square.
 
     Raises:
         ValueError: If the matrix is not square.
@@ -144,45 +135,206 @@ def trace[
     Returns:
         The sum of the diagonal elements.
     """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="trace()",
-            message="Matrix must be square to compute trace.",
-        )
+    _check_square(a, "trace()")
     var acc = T.zero()
-    for i in range(view.nrows()):
-        acc = acc + view[i, i]
+    for i in range(a.nrows()):
+        acc = acc + a[i, i]
     return acc^
 
 
-def _check_divides[dtype: DType]():
-    """Refuses an integer dtype in a routine that divides."""
-    comptime assert dtype.is_floating_point(), (
-        "This routine divides, and integer division truncates. Convert the"
-        " matrix first, e.g. `a.astype[Float64]()`."
-    )
+# ===---------------------------------------------------------------------- ===#
+# Elimination
+# ===---------------------------------------------------------------------- ===#
+# `lu`, `det`, `solve`, `inv` and `matrix_power` are written once, for every
+# element type that divides. A trait bound cannot say which those are: `Scalar`
+# belongs to the standard library and does not conform to decimo's `Numeric`.
+# The operations below choose between the two instead.
 
 
-def _check_divides[T: Numeric]():
-    """Refuses `BigInt` in a routine that divides."""
-    comptime assert T != BigInt, (
-        "This routine divides, and `BigInt` division truncates. Use a"
-        " `Decimal` matrix instead."
-    )
+def _divides[T: AnyType]() -> Bool:
+    """Whether `/` gives the quotient, rather than truncating it."""
+    comptime if conforms_to(T, Numeric):
+        return T != BigInt
+    else:
+        return dtype_of[T]().is_floating_point()
+
+
+def _zero[T: Copyable & Deinitable]() -> T:
+    comptime if conforms_to(T, Numeric):
+        return T.zero()
+    else:
+        return rebind[T](Scalar[dtype_of[T]()](0)).copy()
+
+
+def _one[T: Copyable & Deinitable]() -> T:
+    comptime if conforms_to(T, Numeric):
+        return T.one()
+    else:
+        return rebind[T](Scalar[dtype_of[T]()](1)).copy()
+
+
+@always_inline
+def _mul[T: Copyable & Deinitable, //](a: T, b: T) raises -> T:
+    comptime if conforms_to(T, Numeric):
+        return a * b
+    else:
+        comptime S = Scalar[dtype_of[T]()]
+        return rebind[T](rebind[S](a) * rebind[S](b)).copy()
+
+
+@always_inline
+def _div[T: Copyable & Deinitable, //](a: T, b: T) raises -> T:
+    comptime if conforms_to(T, Numeric):
+        return a / b
+    else:
+        comptime S = Scalar[dtype_of[T]()]
+        return rebind[T](rebind[S](a) / rebind[S](b)).copy()
+
+
+@always_inline
+def _neg[T: Copyable & Deinitable, //](a: T) raises -> T:
+    comptime if conforms_to(T, Numeric):
+        return -a
+    else:
+        return rebind[T](-rebind[Scalar[dtype_of[T]()]](a)).copy()
+
+
+@always_inline
+def _larger[T: Copyable & Deinitable, //](a: T, b: T) raises -> Bool:
+    """Returns whether `|a| > |b|`, which chooses the pivot. A NaN in `a` wins,
+    so that it reaches the result instead of being skipped."""
+    comptime if conforms_to(T, HasMagnitude):
+        return a.larger_than(b)
+    elif conforms_to(T, Numeric) and conforms_to(T, Comparable):
+        var abs_a = -a if a < T.zero() else a.copy()
+        var abs_b = -b if b < T.zero() else b.copy()
+        return abs_b < abs_a
+    else:
+        comptime S = Scalar[dtype_of[T]()]
+        ref x = rebind[S](a)
+        return abs(x) > abs(rebind[S](b)) or x != x
+
+
+@always_inline
+def _is_zero[T: Copyable & Deinitable, //](a: T) -> Bool:
+    comptime if conforms_to(T, Numeric) and conforms_to(T, Equatable):
+        return a == T.zero()
+    else:
+        return rebind[Scalar[dtype_of[T]()]](a) == 0
+
+
+def _subtract_scaled[
+    T: Copyable & Deinitable, //
+](mut a: List[T], y: Int, factor: T, x: Int, n: Int) raises:
+    """Subtracts `factor` times the `n` elements of `a` from index `x` on from
+    the `n` elements from index `y` on."""
+    comptime if conforms_to(T, Numeric):
+        for i in range(n):
+            a[y + i] = a[y + i] - factor * a[x + i]
+    else:
+        comptime S = Scalar[dtype_of[T]()]
+        ref buffer = rebind[List[S]](a)
+        add_scaled(at(buffer, y), -rebind[S](factor), at(buffer, x), n)
+
+
+def _matmul[
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
+    comptime if conforms_to(T, Numeric):
+        return linamo.routines.math.matmul(a, b)
+    else:
+        comptime d = dtype_of[T]()
+        return rebind[Matrix[T]](
+            linamo.routines.math.matmul(
+                rebind[MatrixView[Scalar[d], a.origin]](a),
+                rebind[MatrixView[Scalar[d], b.origin]](b),
+            )
+        ).copy()
+
+
+comptime _DIVIDES = (
+    "This routine divides, and integer division truncates. Convert the matrix"
+    " first: `a.astype[Float64]()` for an integer dtype, a `Decimal` matrix for"
+    " `BInt`."
+)
+
+
+def _check_divides[T: AnyType]():
+    """Refuses integers in a routine that divides."""
+    comptime assert _divides[T](), _DIVIDES
+
+
+def _check_square(a: MatrixView, function: String) raises:
+    """Raises unless the matrix is square."""
+    if a.nrows() != a.ncols():
+        raise ValueError(
+            function=function,
+            message=String(
+                "The matrix must be square, but it is ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                ".",
+            ),
+        )
+
+
+def _identity[T: Copyable & Deinitable](n: Int) -> Matrix[T]:
+    """Returns the `n x n` identity matrix."""
+    var data = List[T](length=n * n, fill=_zero[T]())
+    for i in range(n):
+        data[i * n + i] = _one[T]()
+    return Matrix[T](data^, n, n)
+
+
+def _lu_core[
+    T: Copyable & Deinitable, *, with_l: Bool = True
+](a: MatrixView[T, _]) raises -> Tuple[Matrix[T], Matrix[T], List[Int]]:
+    """Computes `lu`. L is an empty matrix unless `with_l`."""
+    _check_divides[T]()
+    _check_square(a, "lu()")
+    var n = a.nrows()
+    var u = a.to_matrix()._data.copy()
+    var l = _identity[T](n if with_l else 0)
+    var piv = List[Int](capacity=n)
+    for i in range(n):
+        piv.append(i)
+
+    for k in range(n):
+        # The pivot is the largest entry of column k on or below the diagonal.
+        var pivot_row = k
+        var pivot = u[k * n + k].copy()
+        for i in range(k + 1, n):
+            if _larger(u[i * n + k], pivot):
+                pivot = u[i * n + k].copy()
+                pivot_row = i
+        if pivot_row != k:
+            for j in range(k, n):
+                u.swap_elements(k * n + j, pivot_row * n + j)
+            comptime if with_l:
+                for j in range(k):
+                    l._data.swap_elements(k * n + j, pivot_row * n + j)
+            piv.swap_elements(k, pivot_row)
+
+        # A zero pivot leaves nothing to eliminate. It stays on the diagonal of
+        # U and marks the matrix as singular.
+        if _is_zero(pivot):
+            continue
+        for i in range(k + 1, n):
+            var factor = _div(u[i * n + k], pivot)
+            _subtract_scaled(u, i * n + k + 1, factor, k * n + k + 1, n - k - 1)
+            u[i * n + k] = _zero[T]()
+            comptime if with_l:
+                l._data[i * n + k] = factor^
+
+    var U = Matrix[T](u^, n, n)
+    return (l^, U^, piv^)
 
 
 def lu[
-    dtype: DType, origin: Origin, //
-](
-    view: MatrixView[Scalar[dtype], origin],
-) raises -> Tuple[
-    Matrix[Scalar[dtype]], Matrix[Scalar[dtype]], List[Int]
-]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _]) raises -> Tuple[Matrix[T], Matrix[T], List[Int]]:
     """Computes the LU decomposition with partial pivoting: PA = LU.
-
-    The input matrix view is decomposed into a unit lower-triangular matrix L,
-    an upper-triangular matrix U, and a permutation vector P such that
-    the rows of A permuted by P equal L @ U.
 
     P is a list of row indices, not a matrix: row `i` of PA is row `P[i]` of
     A. This differs from `scipy.linalg.lu`, which returns a permutation matrix
@@ -195,11 +347,10 @@ def lu[
     that go on to divide by that diagonal are the ones that raise.
 
     Parameters:
-        dtype: The data type of the matrix elements.
-        origin: The origin of the operand.
+        T: The type of the matrix elements: floating-point, decimal or complex.
 
     Args:
-        view: The square matrix or view to decompose.
+        a: The square matrix or view to decompose.
 
     Returns:
         The triple `(L, U, P)`: L is unit lower-triangular, U is
@@ -209,346 +360,38 @@ def lu[
     Raises:
         ValueError: If the matrix is not square.
     """
-    _check_divides[dtype]()
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="lu()",
-            message="Matrix must be square for LU decomposition.",
-        )
-    var n = view.nrows()
-
-    # Work on a row-major copy for uniform indexing.
-    var u_data = List[Scalar[dtype]](unsafe_uninit_length=n * n)
-    for i in range(n):
-        for j in range(n):
-            u_data[i * n + j] = view[i, j]
-
-    var l_data = List[Scalar[dtype]](length=n * n, fill=0)
-
-    # Initialise piv as identity permutation.
-    var piv = List[Int](unsafe_uninit_length=n)
-    for i in range(n):
-        piv[i] = i
-
-    for k in range(n):
-        # --- partial pivoting: find row with largest |u[i,k]| for i >= k ---
-        var max_val: Scalar[dtype] = 0
-        var max_row = k
-        for i in range(k, n):
-            var val = u_data[i * n + k]
-            if val < 0:
-                val = -val
-            if val > max_val or val != val:
-                max_val = val
-                max_row = i
-
-        # Swap rows in u_data
-        if max_row != k:
-            for j in range(n):
-                var tmp = u_data[k * n + j]
-                u_data[k * n + j] = u_data[max_row * n + j]
-                u_data[max_row * n + j] = tmp
-            # Swap already-computed L columns
-            for j in range(k):
-                var tmp = l_data[k * n + j]
-                l_data[k * n + j] = l_data[max_row * n + j]
-                l_data[max_row * n + j] = tmp
-            # Swap piv
-            var tmp_piv = piv[k]
-            piv[k] = piv[max_row]
-            piv[max_row] = tmp_piv
-
-        # --- elimination ---
-        var pivot = u_data[k * n + k]
-        if pivot == 0:
-            # Every entry on or below the diagonal in this column is zero, so
-            # there is no pivot and nothing to eliminate. Dividing anyway would
-            # make each factor 0 / 0 = NaN and spread NaN through U. Skipping
-            # leaves the zero on U's diagonal, which correctly marks the matrix
-            # as singular.
-            continue
-        for i in range(k + 1, n):
-            var factor = u_data[i * n + k] / pivot
-            l_data[i * n + k] = factor
-            for j in range(k, n):
-                u_data[i * n + j] = (
-                    u_data[i * n + j] - factor * u_data[k * n + j]
-                )
-
-    # Set L diagonal to 1.
-    for i in range(n):
-        l_data[i * n + i] = 1
-
-    # Zero out below-diagonal in U.
-    for i in range(n):
-        for j in range(i):
-            u_data[i * n + j] = 0
-
-    var L = Matrix[Scalar[dtype]](
-        buffer=l_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
-    )
-    var U = Matrix[Scalar[dtype]](
-        buffer=u_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
-    )
-    return (L^, U^, piv^)
-
-
-# ===---------------------------------------------------------------------- ===#
-# Elimination over arbitrary-precision elements
-# ===---------------------------------------------------------------------- ===#
-# `lu`, `det`, `solve` and `inv` each carry a second implementation below the
-# scalar one, reached when the element type is `decimo.Numeric`. The algorithm
-# is the same in both; what differs is that there is no vector instruction to
-# reach for, and the constants are `T.zero()` and `T.one()` rather than
-# literals.
-#
-# Partial pivoting is the one step that needs more than `Numeric`: it has to
-# rank candidate pivots by magnitude. That used to be spelled with
-# `Comparable` in the bound and `-x if x < T.zero() else x` in the body, which
-# reads as an ordering requirement but is really an `abs` requirement wearing
-# an order's clothes. The distinction does not matter until an element type
-# has a magnitude and no order --- which is exactly what a complex number is.
-# There is no ordering on the complex plane, and any invented one would make
-# `a < b` mean something no user of complex numbers expects.
-#
-# So the ranking is a parameter. `_larger_magnitude_ordered` recovers the old
-# behaviour for element types that do have an order, and
-# `_larger_magnitude_complex` ranks by `|re| + |im|`. Everything below is
-# written once against that parameter, so the complex overloads are two-line
-# functions rather than a third copy of elimination.
-#
-# These routines divide, and `BigInt` division truncates, so all but `det`
-# refuse it at compile time. `det` over it takes Bareiss's elimination, where
-# every division is exact.
-
-
-def _larger_magnitude_ordered[
-    T: Numeric & Comparable
-](a: T, b: T) raises -> Bool:
-    """Returns whether `|a| > |b|`, for an element type that has an order.
-
-    Parameters:
-        T: The element type.
-
-    Args:
-        a: The candidate pivot.
-        b: The best pivot so far.
-
-    Returns:
-        True if `a` has the larger magnitude.
-    """
-    var abs_a = -a if a < T.zero() else a.copy()
-    var abs_b = -b if b < T.zero() else b.copy()
-    return abs_b < abs_a
-
-
-def _larger_magnitude_complex[
-    d: DType
-](a: Complex[d], b: Complex[d]) raises -> Bool:
-    """Returns whether `a` is the larger pivot, ranking by `|re| + |im|`.
-
-    The sum is within a factor of `sqrt(2)` of the magnitude and needs neither a
-    square root nor a square that could overflow. LAPACK ranks the same way.
-
-    Parameters:
-        d: The component dtype.
-
-    Args:
-        a: The candidate pivot.
-        b: The best pivot so far.
-
-    Returns:
-        True if `a` has the larger magnitude.
-    """
-    var size_a = abs(a.re()) + abs(a.im())
-    # A NaN wins, so that it reaches the result instead of being skipped.
-    return size_a > abs(b.re()) + abs(b.im()) or size_a != size_a
-
-
-def _lu_core[
-    T: Numeric & Equatable,
-    origin: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](view: MatrixView[T, origin]) raises -> Tuple[Matrix[T], Matrix[T], List[Int]]:
-    """Computes the LU decomposition with partial pivoting: PA = LU.
-
-    The input matrix view is decomposed into a unit lower-triangular matrix L,
-    an upper-triangular matrix U, and a permutation vector P such that the rows
-    of A permuted by P equal L @ U.
-
-    A singular matrix decomposes without complaint and leaves a zero on the
-    diagonal of U, which is what lets `det` report zero for it. The routines
-    that go on to divide by that diagonal are the ones that raise.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-        larger: Returns whether its first argument has the larger magnitude,
-            used to choose the pivot.
-
-    Args:
-        view: The square matrix or view to decompose.
-
-    Returns:
-        The triple `(L, U, P)`.
-
-    Raises:
-        ValueError: If the matrix is not square.
-    """
-    _check_divides[T]()
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="lu()",
-            message="Matrix must be square for LU decomposition.",
-        )
-    var n = view.nrows()
-    var zero = T.zero()
-
-    # Work on a row-major copy for uniform indexing.
-    var u_data = List[T](length=n * n, fill=zero)
-    for i in range(n):
-        for j in range(n):
-            u_data[i * n + j] = view[i, j].copy()
-
-    var l_data = List[T](length=n * n, fill=zero)
-
-    # Initialise piv as identity permutation.
-    var piv = List[Int](unsafe_uninit_length=n)
-    for i in range(n):
-        piv[i] = i
-
-    for k in range(n):
-        # --- partial pivoting: find row with largest |u[i,k]| for i >= k ---
-        # `larger` is what makes this routine serve an element type with no
-        # order: it is handed the two candidates and answers which has the
-        # greater magnitude, without the caller ever ranking `T` directly.
-        var max_row = k
-        for i in range(k + 1, n):
-            if larger(u_data[i * n + k], u_data[max_row * n + k]):
-                max_row = i
-
-        # Swap rows in u_data
-        if max_row != k:
-            for j in range(n):
-                var tmp = u_data[k * n + j].copy()
-                u_data[k * n + j] = u_data[max_row * n + j].copy()
-                u_data[max_row * n + j] = tmp^
-            # Swap already-computed L columns
-            for j in range(k):
-                var tmp = l_data[k * n + j].copy()
-                l_data[k * n + j] = l_data[max_row * n + j].copy()
-                l_data[max_row * n + j] = tmp^
-            # Swap piv
-            var tmp_piv = piv[k]
-            piv[k] = piv[max_row]
-            piv[max_row] = tmp_piv
-
-        # --- elimination ---
-        var pivot = u_data[k * n + k].copy()
-        if pivot == zero:
-            # Nothing in this column to eliminate with. Dividing would raise,
-            # and the zero left on U's diagonal is the honest result.
-            continue
-        for i in range(k + 1, n):
-            var factor = u_data[i * n + k] / pivot
-            for j in range(k, n):
-                u_data[i * n + j] = (
-                    u_data[i * n + j] - factor * u_data[k * n + j]
-                )
-            l_data[i * n + k] = factor^
-
-    # Set L diagonal to 1.
-    var one = T.one()
-    for i in range(n):
-        l_data[i * n + i] = one.copy()
-
-    # Zero out below-diagonal in U.
-    for i in range(n):
-        for j in range(i):
-            u_data[i * n + j] = zero.copy()
-
-    var L = Matrix[T](
-        buffer=l_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
-    )
-    var U = Matrix[T](
-        buffer=u_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
-    )
-    return (L^, U^, piv^)
-
-
-def lu[
-    T: Numeric & Comparable, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> Tuple[Matrix[T], Matrix[T], List[Int]]:
-    """Computes the LU decomposition with partial pivoting: PA = LU.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to decompose.
-
-    Returns:
-        The triple `(L, U, P)`.
-
-    Raises:
-        ValueError: If the matrix is not square.
-    """
-    return _lu_core[larger=_larger_magnitude_ordered[T]](view)
-
-
-def lu[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Tuple[
-    Matrix[Complex[d]], Matrix[Complex[d]], List[Int]
-]:
-    """Computes the LU decomposition of a complex matrix: PA = LU.
-
-    Pivots on `|z|`, which is a real number and does order, rather than on the
-    element itself, which does not.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to decompose.
-
-    Returns:
-        The triple `(L, U, P)`.
-
-    Raises:
-        ValueError: If the matrix is not square.
-    """
-    return _lu_core[larger=_larger_magnitude_complex[d]](view)
+    return _lu_core[T](a)
 
 
 def cholesky[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises -> Matrix[Scalar[dtype]]:
     """Computes the Cholesky decomposition: A = L L^T.
 
     The input must be a symmetric positive-definite matrix view. The result is
     a lower-triangular matrix L such that A = L @ L^T.
+
+    Args:
+        a: A symmetric positive-definite matrix or view. Only its lower
+            triangle is read.
+
+    Returns:
+        The lower-triangular factor L.
+
+    Raises:
+        ValueError: If the matrix is not square or not positive definite.
     """
-    _check_divides[dtype]()
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="cholesky()",
-            message="Matrix must be square for Cholesky decomposition.",
-        )
-    var n = view.nrows()
+    _check_divides[Scalar[dtype]]()
+    _check_square(a, "cholesky()")
+    var n = a.nrows()
     var l_data = List[Scalar[dtype]](length=n * n, fill=0)
 
     for i in range(n):
         for j in range(i + 1):
-            var s: Scalar[dtype] = 0
-            for k in range(j):
-                s += l_data[i * n + k] * l_data[j * n + k]
+            var s = dot(at(l_data, i * n), at(l_data, j * n), j)
 
             if i == j:
-                var diag_val = view[i, i] - s
+                var diag_val = a[i, i] - s
                 if diag_val <= 0:
                     raise ValueError(
                         function="cholesky()",
@@ -559,16 +402,14 @@ def cholesky[
                     )
                 l_data[i * n + j] = sqrt(diag_val)
             else:
-                l_data[i * n + j] = (view[i, j] - s) / l_data[j * n + j]
+                l_data[i * n + j] = (a[i, j] - s) / l_data[j * n + j]
 
-    return Matrix[Scalar[dtype]](
-        buffer=l_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
-    )
+    return Matrix[Scalar[dtype]](l_data^, n, n)
 
 
 def cholesky[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Matrix[Complex[d]]:
+    d: DType, //
+](a: MatrixView[Complex[d], _]) raises -> Matrix[Complex[d]]:
     """Computes the Cholesky decomposition of a Hermitian matrix: A = L L^H.
 
     The input must be Hermitian positive-definite. The result is a lower
@@ -584,10 +425,9 @@ def cholesky[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The Hermitian positive-definite matrix or view to factor.
+        a: The Hermitian positive-definite matrix or view to factor.
 
     Returns:
         The lower triangular factor L.
@@ -595,12 +435,8 @@ def cholesky[
     Raises:
         ValueError: If the matrix is not square, or not positive-definite.
     """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="cholesky()",
-            message="Matrix must be square for Cholesky decomposition.",
-        )
-    var n = view.nrows()
+    _check_square(a, "cholesky()")
+    var n = a.nrows()
     var l_data = List[Complex[d]](length=n * n, fill=Complex[d].zero())
 
     for i in range(n):
@@ -614,7 +450,7 @@ def cholesky[
                 s = s + l_data[i * n + k] * l_data[j * n + k].conj()
 
             if i == j:
-                var diag = view[i, i] - s
+                var diag = a[i, i] - s
                 if diag.re() <= 0:
                     raise ValueError(
                         function="cholesky()",
@@ -625,115 +461,186 @@ def cholesky[
                     )
                 l_data[i * n + j] = Complex[d](sqrt(diag.re()))
             else:
-                l_data[i * n + j] = (view[i, j] - s) / l_data[j * n + j]
+                l_data[i * n + j] = (a[i, j] - s) / l_data[j * n + j]
 
-    return Matrix[Complex[d]](
-        buffer=l_data^, nrows=n, ncols=n, row_stride=n, col_stride=1
+    return Matrix[Complex[d]](l_data^, n, n)
+
+
+# ===---------------------------------------------------------------------- ===#
+# Householder reflections
+# ===---------------------------------------------------------------------- ===#
+# `qr` and `lstsq` both make A upper triangular by reflections, and send a second
+# matrix C through the same ones. With C the identity the result is Q^H, which
+# is what `qr` needs; with C = b it is Q^H b, which is all that `lstsq` needs. Q
+# itself has as many rows and columns as A has rows, so `lstsq` never builds it.
+
+
+def _reflect[
+    dtype: DType, //
+](mut r: Matrix[Scalar[dtype]], mut c: Matrix[Scalar[dtype]]):
+    """Makes `r` upper triangular and applies the same reflections to `c`.
+
+    Both must be row-major and have the same number of rows, and `r` no more
+    columns than rows.
+    """
+    var m = r.nrows()
+    var n = r.ncols()
+    var v = List[Scalar[dtype]](length=m, fill=0)
+    var product = List[Scalar[dtype]](length=max(n, c.ncols()), fill=0)
+    for k in range(n):
+        # The column is divided by its largest entry first, so that the squares
+        # neither overflow nor underflow. The reflection does not depend on the
+        # length of v.
+        var largest: Scalar[dtype] = 0
+        for i in range(k, m):
+            v[i] = r._data[i * n + k]
+            if abs(v[i]) > largest or v[i] != v[i]:
+                largest = abs(v[i])
+        if largest == 0:
+            continue  # The column is already zero.
+        for i in range(k, m):
+            v[i] /= largest
+        var length = sqrt(dot(at(v, k), at(v, k), m - k))
+        # The sign that avoids cancellation.
+        v[k] += length if v[k] >= 0 else -length
+        var tau = 2 / dot(at(v, k), at(v, k), m - k)
+        _apply_reflection(r, v, product, tau, k, first_col=k)
+        _apply_reflection(c, v, product, tau, k, first_col=0)
+        for i in range(k + 1, m):
+            r._data[i * n + k] = 0  # Zero by construction, up to rounding.
+
+
+def _apply_reflection[
+    dtype: DType, //
+](
+    mut a: Matrix[Scalar[dtype]],
+    mut v: List[Scalar[dtype]],
+    mut product: List[Scalar[dtype]],
+    tau: Scalar[dtype],
+    first_row: Int,
+    *,
+    first_col: Int,
+):
+    """Subtracts `v (tau v^T a)` from the columns of `a` from `first_col` on.
+
+    `product` is working memory. Multiplying by `tau` first keeps the sums near
+    the size of a column. `v^T a` alone can overflow although the result fits.
+    """
+    var n = a.ncols()
+    var width = n - first_col
+    for j in range(width):
+        product[j] = 0
+    for i in range(first_row, a.nrows()):
+        add_scaled(
+            at(product, 0), tau * v[i], at(a._data, i * n + first_col), width
+        )
+    for i in range(first_row, a.nrows()):
+        add_scaled(at(a._data, i * n + first_col), -v[i], at(product, 0), width)
+
+
+def _reflect[
+    d: DType, //
+](mut r: Matrix[Complex[d]], mut c: Matrix[Complex[d]]) raises:
+    """Does the same for a complex matrix, with `v^H` in place of `v^T`."""
+    var m = r.nrows()
+    var n = r.ncols()
+    var v = List[Complex[d]](length=m, fill=Complex[d].zero())
+    var product = List[Complex[d]](
+        length=max(n, c.ncols()), fill=Complex[d].zero()
     )
+    for k in range(n):
+        var largest = Scalar[d](0)
+        for i in range(k, m):
+            v[i] = r._data[i * n + k].copy()
+            var size = v[i].norm()
+            if size > largest or size != size:
+                largest = size
+        if largest == 0:
+            continue  # The column is already zero.
+        var sigma = Scalar[d](0)
+        for i in range(k, m):
+            v[i] = v[i] / Complex[d](largest)
+            sigma += v[i].squared_norm()
+
+        # Over the reals the sign of the reflection keeps `v[k]` from
+        # cancelling. The complex counterpart of a sign is a phase: `z / |z|`
+        # points the same way as `z`.
+        var size = v[k].norm()
+        var phase = Complex[d].one()
+        if size != 0:
+            phase = Complex[d](v[k].re() / size, v[k].im() / size)
+        v[k] = v[k] + phase * Complex[d](sqrt(sigma))
+        var squares = Scalar[d](0)
+        for i in range(k, m):
+            squares += v[i].squared_norm()
+        var tau = Complex[d](2 / squares)
+        _apply_reflection(r, v, product, tau, k, first_col=k)
+        _apply_reflection(c, v, product, tau, k, first_col=0)
+        for i in range(k + 1, m):
+            r._data[i * n + k] = Complex[d].zero()
+
+
+def _apply_reflection[
+    d: DType, //
+](
+    mut a: Matrix[Complex[d]],
+    v: List[Complex[d]],
+    mut product: List[Complex[d]],
+    tau: Complex[d],
+    first_row: Int,
+    *,
+    first_col: Int,
+) raises:
+    """Subtracts `v (tau v^H a)` from the columns of `a` from `first_col` on."""
+    var n = a.ncols()
+    for j in range(first_col, n):
+        product[j] = Complex[d].zero()
+    for i in range(first_row, a.nrows()):
+        var factor = tau * v[i].conj()
+        for j in range(first_col, n):
+            product[j] = product[j] + factor * a._data[i * n + j]
+    for i in range(first_row, a.nrows()):
+        for j in range(first_col, n):
+            a._data[i * n + j] = a._data[i * n + j] - v[i] * product[j]
 
 
 def qr[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Tuple[
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises -> Tuple[
     Matrix[Scalar[dtype]], Matrix[Scalar[dtype]]
 ]:
     """Computes the QR decomposition: A = Q R (Householder reflections).
 
     Works for any m x n matrix view with m >= n.
+
+    Args:
+        a: The matrix or view to decompose.
+
+    Returns:
+        The pair `(Q, R)`: an orthogonal m x m matrix and an upper-triangular
+        m x n matrix.
+
+    Raises:
+        ValueError: If the matrix has fewer rows than columns.
     """
-    _check_divides[dtype]()
-    var m = view.nrows()
-    var n = view.ncols()
+    _check_divides[Scalar[dtype]]()
+    var m = a.nrows()
+    var n = a.ncols()
     if m < n:
         raise ValueError(
             function="qr()",
             message="QR decomposition requires nrows >= ncols.",
         )
 
-    # Copy A into row-major R workspace (m x n).
-    var r_data = List[Scalar[dtype]](unsafe_uninit_length=m * n)
-    for i in range(m):
-        for j in range(n):
-            r_data[i * n + j] = view[i, j]
-
-    # Q starts as identity (m x m).
-    var q_data = List[Scalar[dtype]](length=m * m, fill=0)
-    for i in range(m):
-        q_data[i * m + i] = 1
-
-    for k in range(n):
-        # --- Build Householder vector v for column k below row k ---
-        # Compute norm of r_data[k:m, k].
-        # The column is divided by its largest entry first, so that the squares
-        # neither overflow nor underflow. The reflector does not depend on the
-        # length of v.
-        var largest: Scalar[dtype] = 0
-        for i in range(k, m):
-            var size = abs(r_data[i * n + k])
-            if size > largest or size != size:
-                largest = size
-        if largest == 0:
-            continue  # Column is already zero; skip.
-        var sigma: Scalar[dtype] = 0
-        for i in range(k, m):
-            var x = r_data[i * n + k] / largest
-            sigma += x * x
-        var norm_x = sqrt(sigma)
-
-        # Choose sign to avoid cancellation.
-        var x_k = r_data[k * n + k] / largest
-        var sign: Scalar[dtype] = 1
-        if x_k < 0:
-            sign = -1
-        var v_k0 = x_k + sign * norm_x
-
-        # Store v in a temporary list (length m - k). v[0] = v_k0, rest = r[i,k].
-        var v_len = m - k
-        var v = List[Scalar[dtype]](unsafe_uninit_length=v_len)
-        v[0] = v_k0
-        for i in range(1, v_len):
-            v[i] = r_data[(k + i) * n + k] / largest
-
-        # Compute tau = 2 / (v^T v).
-        var vtv: Scalar[dtype] = 0
-        for i in range(v_len):
-            vtv += v[i] * v[i]
-        var tau = Scalar[dtype](2) / vtv
-
-        # --- Apply Householder to R: R[k:m, k:n] -= tau * v * (v^T * R[k:m, k:n]) ---
-        for j in range(k, n):
-            var dot: Scalar[dtype] = 0
-            for i in range(v_len):
-                dot += v[i] * r_data[(k + i) * n + j]
-            for i in range(v_len):
-                r_data[(k + i) * n + j] = (
-                    r_data[(k + i) * n + j] - tau * v[i] * dot
-                )
-        for i in range(k + 1, m):
-            r_data[i * n + k] = 0  # Zero by construction, up to rounding.
-
-        # --- Accumulate Q: Q[:, k:m] -= tau * (Q[:, k:m] * v) * v^T ---
-        for i in range(m):
-            var dot: Scalar[dtype] = 0
-            for j2 in range(v_len):
-                dot += q_data[i * m + (k + j2)] * v[j2]
-            for j2 in range(v_len):
-                q_data[i * m + (k + j2)] = (
-                    q_data[i * m + (k + j2)] - tau * dot * v[j2]
-                )
-
-    var Q = Matrix[Scalar[dtype]](
-        buffer=q_data^, nrows=m, ncols=m, row_stride=m, col_stride=1
-    )
-    var R = Matrix[Scalar[dtype]](
-        buffer=r_data^, nrows=m, ncols=n, row_stride=n, col_stride=1
-    )
-    return (Q^, R^)
+    var r = a.to_matrix()
+    var qt = _identity[Scalar[dtype]](m)
+    _reflect(r, qt)
+    return (transpose(qt), r^)
 
 
 def qr[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Tuple[
+    d: DType, //
+](a: MatrixView[Complex[d], _]) raises -> Tuple[
     Matrix[Complex[d]], Matrix[Complex[d]]
 ]:
     """Computes the QR decomposition of a complex matrix: A = Q R.
@@ -744,10 +651,9 @@ def qr[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to factor.
+        a: The matrix or view to factor.
 
     Returns:
         The pair `(Q, R)`.
@@ -755,149 +661,23 @@ def qr[
     Raises:
         ValueError: If the matrix has fewer rows than columns.
     """
-    var m = view.nrows()
-    var n = view.ncols()
+    var m = a.nrows()
+    var n = a.ncols()
     if m < n:
         raise ValueError(
             function="qr()",
             message="QR decomposition requires nrows >= ncols.",
         )
 
-    var r_data = List[Complex[d]](length=m * n, fill=Complex[d].zero())
-    for i in range(m):
-        for j in range(n):
-            r_data[i * n + j] = view[i, j].copy()
-
-    var q_data = List[Complex[d]](length=m * m, fill=Complex[d].zero())
-    for i in range(m):
-        q_data[i * m + i] = Complex[d].one()
-
-    for k in range(n):
-        # --- Householder vector for column k below row k --------------- #
-        # The magnitude of the column is a sum of squared magnitudes, so it
-        # is real even though nothing else here is.
-        var largest = Scalar[d](0)
-        for i in range(k, m):
-            var size = r_data[i * n + k].norm()
-            if size > largest or size != size:
-                largest = size
-        if largest == 0:
-            continue  # Column is already zero; skip.
-        var sigma = Scalar[d](0)
-        for i in range(k, m):
-            sigma += (r_data[i * n + k] / Complex[d](largest)).squared_norm()
-        var norm_x = sqrt(sigma)
-
-        # [Mojo Miji]
-        # Over the reals the reflector's sign is chosen to point away from
-        # `x_k`, which is what keeps `v[0]` from cancelling. The complex
-        # analogue of a sign is a phase: `x_k / |x_k|` is the unit number
-        # pointing the same way as `x_k`, and `|v[0]|` then comes out as
-        # `|x_k| + norm_x`, the largest it can be. A zero `x_k` has no
-        # direction to preserve, so any unit number will do and one is the
-        # cheapest.
-        var x_k = r_data[k * n + k] / Complex[d](largest)
-        var x_k_mag = x_k.norm()
-        var phase = Complex[d].one()
-        if x_k_mag != 0:
-            phase = Complex[d](x_k.re() / x_k_mag, x_k.im() / x_k_mag)
-
-        var v_len = m - k
-        var v = List[Complex[d]](length=v_len, fill=Complex[d].zero())
-        v[0] = x_k + phase * Complex[d](norm_x)
-        for i in range(1, v_len):
-            v[i] = r_data[(k + i) * n + k] / Complex[d](largest)
-
-        # tau = 2 / (v^H v). The denominator is real for the same reason.
-        var vhv = Scalar[d](0)
-        for i in range(v_len):
-            vhv += v[i].squared_norm()
-        if vhv == 0:
-            continue
-        var tau = Complex[d](Scalar[d](2) / vhv)
-
-        # --- R <- (I - tau v v^H) R ------------------------------------ #
-        for j in range(k, n):
-            var dot = Complex[d].zero()
-            for i in range(v_len):
-                dot = dot + v[i].conj() * r_data[(k + i) * n + j]
-            for i in range(v_len):
-                r_data[(k + i) * n + j] = (
-                    r_data[(k + i) * n + j] - tau * v[i] * dot
-                )
-        for i in range(k + 1, m):
-            r_data[i * n + k] = Complex[d].zero()
-
-        # --- Q <- Q (I - tau v v^H) ------------------------------------ #
-        for i in range(m):
-            var dot = Complex[d].zero()
-            for j2 in range(v_len):
-                dot = dot + q_data[i * m + (k + j2)] * v[j2]
-            for j2 in range(v_len):
-                q_data[i * m + (k + j2)] = (
-                    q_data[i * m + (k + j2)] - tau * dot * v[j2].conj()
-                )
-
-    var Q = Matrix[Complex[d]](
-        buffer=q_data^, nrows=m, ncols=m, row_stride=m, col_stride=1
-    )
-    var R = Matrix[Complex[d]](
-        buffer=r_data^, nrows=m, ncols=n, row_stride=n, col_stride=1
-    )
-    return (Q^, R^)
-
-
-def det[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
-    """Computes the determinant of a square matrix view via LU decomposition."""
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="det()",
-            message="Matrix must be square to compute determinant.",
-        )
-    var n = view.nrows()
-    var lu_result = lu(view)
-    ref U = lu_result[1]
-    ref piv = lu_result[2]
-
-    var d: Scalar[dtype] = 1
-    # Factors of size at least 1 and factors below 1 are taken in turn, so that
-    # a partial product cannot overflow or underflow unless the determinant does.
-    var large = List[Scalar[dtype]]()
-    var small = List[Scalar[dtype]]()
-    for i in range(n):
-        if abs(U._data[i * n + i]) >= 1:
-            large.append(U._data[i * n + i])
-        else:
-            small.append(U._data[i * n + i])
-    while len(large) + len(small) > 0:
-        if len(small) > 0 and (abs(d) >= 1 or len(large) == 0):
-            d *= small.pop()
-        else:
-            d *= large.pop()
-
-    var piv_copy = List[Int](unsafe_uninit_length=n)
-    for i in range(n):
-        piv_copy[i] = piv[i]
-
-    var swaps = 0
-    for i in range(n):
-        while piv_copy[i] != i:
-            var target = piv_copy[i]
-            piv_copy[i] = piv_copy[target]
-            piv_copy[target] = target
-            swaps += 1
-
-    if swaps % 2 == 1:
-        d = -d
-
-    return d
+    var r = a.to_matrix()
+    var qh = _identity[Complex[d]](m)
+    _reflect(r, qh)
+    return (conj_transpose(qh), r^)
 
 
 def _det_bareiss[
-    T: Numeric & Equatable, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> T:
+    T: Numeric & Equatable, //
+](view: MatrixView[T, _]) raises -> T:
     """Computes an exact integer determinant by Bareiss's elimination.
 
     Every division below is exact (Bareiss 1968, Math. Comp. 22, 565-578), so
@@ -915,9 +695,7 @@ def _det_bareiss[
             return T.zero()
         if p != k:
             for j in range(k, n):
-                var t = a[k, j].copy()
-                a[k, j] = a[p, j].copy()
-                a[p, j] = t^
+                a._data.swap_elements(k * n + j, p * n + j)
             negate = not negate
         for i in range(k + 1, n):
             for j in range(k + 1, n):
@@ -926,192 +704,116 @@ def _det_bareiss[
     return -previous if negate else previous^
 
 
-def _det_core[
-    T: Numeric & Equatable,
-    origin: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](view: MatrixView[T, origin]) raises -> T:
-    """Computes the determinant of a square matrix view via LU decomposition.
+def _next_factor[
+    T: Copyable & Deinitable, //
+](U: Matrix[T], start: Int, *, small: Bool) raises -> Int:
+    """Returns the next index from `start` on whose diagonal entry is below 1 in
+    size, or is not, and `n` if there is none."""
+    var n = U.nrows()
+    for i in range(start, n):
+        if _larger(_one[T](), U._data[i * n + i]) == small:
+            return i
+    return n
+
+
+def _det_core[T: Copyable & Deinitable](a: MatrixView[T, _]) raises -> T:
+    """Computes `det` by elimination."""
+    _check_square(a, "det()")
+    var n = a.nrows()
+    var factors = _lu_core[T, with_l=False](a)
+    ref U = factors[1]
+    ref piv = factors[2]
+
+    # Factors of size at least 1 and factors below 1 are taken in turn, so that
+    # a partial product cannot overflow or underflow unless the determinant
+    # does.
+    var one = _one[T]()
+    var result = _one[T]()
+    var large = _next_factor(U, 0, small=False)
+    var small = _next_factor(U, 0, small=True)
+    while large < n or small < n:
+        if small < n and (large == n or not _larger(one, result)):
+            result = _mul(result, U._data[small * n + small])
+            small = _next_factor(U, small + 1, small=True)
+        else:
+            result = _mul(result, U._data[large * n + large])
+            large = _next_factor(U, large + 1, small=False)
+
+    # Each swap that sorts the permutation changes the sign.
+    for i in range(n):
+        while piv[i] != i:
+            piv.swap_elements(i, piv[i])
+            result = _neg(result)
+    return result^
+
+
+def det[T: Copyable & Deinitable, //](a: MatrixView[T, _]) raises -> T:
+    """Computes the determinant of a square matrix by elimination.
 
     Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-        larger: Returns whether its first argument has the larger magnitude,
-            used to choose the pivot.
+        T: The type of the matrix elements: floating-point, decimal or complex.
 
     Args:
-        view: The square matrix or view to reduce.
+        a: The square matrix or view to reduce.
 
     Returns:
-        The determinant.
+        The determinant, which is 1 for an empty matrix.
 
     Raises:
         ValueError: If the matrix is not square.
     """
-    if view.nrows() != view.ncols():
+    comptime if conforms_to(T, Numeric) and conforms_to(T, Equatable):
+        comptime if T == BigInt:
+            _check_square(a, "det()")
+            return _det_bareiss(a)
+    return _det_core[T](a)
+
+
+def _check_rhs_rows(a: MatrixView, b_rows: Int, function: String) raises:
+    """Raises unless b has as many rows as a."""
+    if b_rows != a.nrows():
         raise ValueError(
-            function="det()",
-            message="Matrix must be square to compute determinant.",
+            function=function,
+            message=String(
+                "Dimensions of A and b do not match: A is ",
+                a.nrows(),
+                "x",
+                a.ncols(),
+                " but b has ",
+                b_rows,
+                " rows.",
+            ),
         )
-    comptime if T == BigInt:
-        return _det_bareiss(view)
-    else:
-        return _det_from_lu[larger=larger](view)
 
 
-def _det_from_lu[
-    T: Numeric & Equatable,
-    origin: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](view: MatrixView[T, origin]) raises -> T:
-    """Computes the determinant of a view already checked to be square."""
-    var n = view.nrows()
-    var lu_result = _lu_core[larger=larger](view)
-    ref U = lu_result[1]
-    ref piv = lu_result[2]
-
-    # As in the overload for scalars, so that no partial product overflows.
-    var one = T.one()
-    var d = one.copy()
-    var large = List[T]()
-    var small = List[T]()
-    for i in range(n):
-        ref x = U._data[i * n + i]
-        if larger(one, x):
-            small.append(x.copy())
-        else:
-            large.append(x.copy())
-    while len(large) + len(small) > 0:
-        if len(small) > 0 and (not larger(one, d) or len(large) == 0):
-            d = d * small.pop()
-        else:
-            d = d * large.pop()
-
-    var piv_copy = List[Int](unsafe_uninit_length=n)
-    for i in range(n):
-        piv_copy[i] = piv[i]
-
-    var swaps = 0
-    for i in range(n):
-        while piv_copy[i] != i:
-            var target = piv_copy[i]
-            piv_copy[i] = piv_copy[target]
-            piv_copy[target] = target
-            swaps += 1
-
-    if swaps % 2 == 1:
-        d = -d
-
-    return d^
-
-
-def det[
-    T: Numeric & Comparable, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> T:
-    """Computes the determinant of a square matrix view via LU decomposition.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to reduce.
-
-    Returns:
-        The determinant.
-
-    Raises:
-        ValueError: If the matrix is not square.
-    """
-    return _det_core[larger=_larger_magnitude_ordered[T]](view)
-
-
-def det[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Complex[d]:
-    """Computes the determinant of a square complex matrix view.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to reduce.
-
-    Returns:
-        The determinant, itself a complex number.
-
-    Raises:
-        ValueError: If the matrix is not square.
-    """
-    return _det_core[larger=_larger_magnitude_complex[d]](view)
+def _solve_core[
+    T: Copyable & Deinitable
+](a: MatrixView[T, _], b: MatrixView[T, _], function: String) raises -> Matrix[
+    T
+]:
+    """Computes `solve` with the given arithmetic."""
+    _check_square(a, function)
+    _check_rhs_rows(a, b.nrows(), function)
+    var factors = _lu_core[T](a)
+    return _solve_lu_core[T](factors[0], factors[1], factors[2], b, function)
 
 
 def solve[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
-](
-    A: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
-) raises -> Matrix[Scalar[dtype]]:
+    T: Copyable & Deinitable, //
+](A: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
     """Solves the linear system Ax = b for x, using LU decomposition.
-
-    Both A and b can be matrix views. The right-hand side b can be a
-    column vector (n x 1) or a matrix (n x k) for multiple right-hand sides.
 
     A is singular when elimination leaves an exact zero on U's diagonal, as
     in NumPy. A matrix that is only nearly singular is solved, and the
     answer is as large and as inaccurate as its condition number makes it.
 
-    Raises:
-        ValueError: If A is not square, if the shapes do not match, or if A is
-            singular.
-    """
-    if A.nrows() != A.ncols():
-        raise ValueError(
-            function="solve()",
-            message="Coefficient matrix A must be square.",
-        )
-    var n = A.nrows()
-    if b.nrows() != n:
-        raise ValueError(
-            function="solve()",
-            message="Dimensions of A and b do not match: A is "
-            + String(n)
-            + "x"
-            + String(n)
-            + " but b has "
-            + String(b.nrows())
-            + " rows.",
-        )
-
-    var factors = lu(A)
-    return _lu_substitute(factors[0], factors[1], factors[2], b, "solve()")
-
-
-def _solve_core[
-    T: Numeric & Equatable,
-    origin_a: Origin,
-    origin_b: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](A: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
-    """Solves the linear system Ax = b for x, using LU decomposition.
-
-    Both A and b can be matrix views. The right-hand side b can be a column
-    vector (n x 1) or a matrix (n x k) for multiple right-hand sides.
-
     Parameters:
-        T: The type of the matrix elements.
-        origin_a: The origin of the coefficient matrix.
-        origin_b: The origin of the right-hand side.
-        larger: Returns whether its first argument has the larger magnitude,
-            used to choose the pivot.
+        T: The type of the matrix elements: floating-point, decimal or complex.
 
     Args:
         A: The square coefficient matrix or view.
-        b: The right-hand side, with as many rows as A.
+        b: The right-hand side, an `n x 1` column or an `n x k` matrix for
+            several right-hand sides.
 
     Returns:
         A new matrix holding the solution, with the shape of b.
@@ -1120,76 +822,7 @@ def _solve_core[
         ValueError: If A is not square, if the shapes do not match, or if A is
             singular.
     """
-    if A.nrows() != A.ncols():
-        raise ValueError(
-            function="solve()",
-            message="Coefficient matrix A must be square.",
-        )
-    var n = A.nrows()
-    if b.nrows() != n:
-        raise ValueError(
-            function="solve()",
-            message="Dimensions of A and b do not match: A is "
-            + String(n)
-            + "x"
-            + String(n)
-            + " but b has "
-            + String(b.nrows())
-            + " rows.",
-        )
-
-    var factors = _lu_core[larger=larger](A)
-    return _lu_substitute_core(factors[0], factors[1], factors[2], b, "solve()")
-
-
-def solve[
-    T: Numeric & Comparable, origin_a: Origin, origin_b: Origin, //
-](A: MatrixView[T, origin_a], b: MatrixView[T, origin_b]) raises -> Matrix[T]:
-    """Solves the linear system Ax = b for x, using LU decomposition.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin_a: The origin of the coefficient matrix.
-        origin_b: The origin of the right-hand side.
-
-    Args:
-        A: The square coefficient matrix or view.
-        b: The right-hand side, with as many rows as A.
-
-    Returns:
-        A new matrix holding the solution, with the shape of b.
-
-    Raises:
-        ValueError: If A is not square, if the shapes do not match, or if A is
-            singular.
-    """
-    return _solve_core[larger=_larger_magnitude_ordered[T]](A, b)
-
-
-def solve[
-    d: DType, origin_a: Origin, origin_b: Origin, //
-](
-    A: MatrixView[Complex[d], origin_a], b: MatrixView[Complex[d], origin_b]
-) raises -> Matrix[Complex[d]]:
-    """Solves the complex linear system Ax = b for x.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin_a: The origin of the coefficient matrix.
-        origin_b: The origin of the right-hand side.
-
-    Args:
-        A: The square coefficient matrix or view.
-        b: The right-hand side, with as many rows as A.
-
-    Returns:
-        A new matrix holding the solution, with the shape of b.
-
-    Raises:
-        ValueError: If A is not square, if the shapes do not match, or if A is
-            singular.
-    """
-    return _solve_core[larger=_larger_magnitude_complex[d]](A, b)
+    return _solve_core[T](A, b, "solve()")
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -1197,11 +830,10 @@ def solve[
 # ===---------------------------------------------------------------------- ===#
 # `solve` is `lu` followed by two triangular solves. `solve_lu` is the second
 # half alone, for a caller who factors A once and solves for many right-hand
-# sides. Both run the same helper: `_lu_substitute` over `Scalar` elements and
-# `_lu_substitute_core` over the `Numeric` ones, which include `Complex`.
+# sides.
 #
-# The helpers read L and U by index rather than through `_data`, so factors
-# that a caller built or reordered work too, whatever their layout.
+# L and U are read by index rather than through `_data`, so factors that a
+# caller built or reordered work too, whatever their layout.
 
 
 def _check_lu_factors(
@@ -1277,109 +909,70 @@ def _check_lu_factors(
         )
 
 
-def _lu_substitute[
-    dtype: DType, origin_l: Origin, origin_u: Origin, origin_b: Origin, //
-](
-    L: MatrixView[Scalar[dtype], origin_l],
-    U: MatrixView[Scalar[dtype], origin_u],
-    piv: List[Int],
-    b: MatrixView[Scalar[dtype], origin_b],
-    function: String,
-) raises -> Matrix[Scalar[dtype]]:
-    """Solves `P A x = L U x = P b` given the factors of `lu`.
+def _substitute_vector[
+    T: Copyable & Deinitable, //, *, lower: Bool
+](t: MatrixView[T, _], mut x: List[T], n: Int) raises -> Bool:
+    """Solves a triangular system with one right-hand side by dot products.
 
-    Parameters:
-        dtype: The dtype of the matrix elements.
-        origin_l: The origin of L.
-        origin_u: The origin of U.
-        origin_b: The origin of the right-hand side.
-
-    Args:
-        L: The unit lower-triangular factor.
-        U: The upper-triangular factor.
-        piv: The row permutation: row i of `P A` is row `piv[i]` of A.
-        b: The right-hand side, with as many rows as L.
-        function: The public routine to name in an error.
+    Subtracting rows one element long would not use the vector instructions.
 
     Returns:
-        A new matrix holding the solution, with the shape of b.
-
-    Raises:
-        ValueError: If the factors and b do not fit together, or if U has a
-            zero on its diagonal.
+        Whether it did. It needs scalars and rows that are contiguous.
     """
-    _check_divides[dtype]()
-    _check_lu_factors(
-        L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
-    )
-    var n = U.nrows()
-    var k = b.ncols()  # number of right-hand sides
-
-    # Back substitution divides by U's diagonal. IEEE division by a zero there
-    # would not fail but return infinities and NaN as if they were a solution.
-    for i in range(n):
-        if U[i, i] == 0:
-            raise ValueError(
-                function=function,
-                message="Coefficient matrix A is singular.",
+    comptime if conforms_to(T, Numeric):
+        return False
+    else:
+        comptime S = Scalar[dtype_of[T]()]
+        if not t.is_row_contiguous():
+            return False
+        ref entries = rebind[List[S]](x)
+        ref triangle = rebind[MatrixView[S, t.origin]](t)
+        for step in range(n):
+            var i = step if lower else n - 1 - step
+            var row = triangle._data.unsafe_ptr().unsafe_offset(
+                t.offset() + i * t.row_stride()
             )
+            comptime if lower:
+                var known = dot(row, at(entries, 0), i)
+                entries[i] -= known
+            else:
+                var known = dot(
+                    row.unsafe_offset(i + 1), at(entries, i + 1), n - i - 1
+                )
+                entries[i] = (entries[i] - known) / row.unsafe_load(i)
+        return True
 
-    # Permute rows of b according to piv: Pb
-    var pb_data = List[Scalar[dtype]](unsafe_uninit_length=n * k)
-    for i in range(n):
-        var src_row = piv[i]
+
+def _back_substitute[
+    T: Copyable & Deinitable
+](U: MatrixView[T, _], mut x: List[T], n: Int, k: Int) raises:
+    """Solves `U x = y` for an upper-triangular U, over y in place.
+
+    `x` holds y, `n x k` in row-major order. Every step takes a multiple of one
+    row from another, for all right-hand sides at once.
+    """
+    if k == 1 and _substitute_vector[lower=False](U, x, n):
+        return
+    for i in range(n - 1, -1, -1):
+        for j in range(i + 1, n):
+            _subtract_scaled(x, i * k, U[i, j], j * k, k)
         for j in range(k):
-            pb_data[i * k + j] = b[src_row, j]
-
-    # Allocate solution workspace x (n x k), row-major.
-    var x_data = List[Scalar[dtype]](length=n * k, fill=0)
-
-    # For each right-hand side column:
-    for col in range(k):
-        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
-        var y = List[Scalar[dtype]](unsafe_uninit_length=n)
-        for i in range(n):
-            var s: Scalar[dtype] = pb_data[i * k + col]
-            for j2 in range(i):
-                s -= L[i, j2] * y[j2]
-            y[i] = s
-
-        # Back substitution: Ux = y
-        for i in range(n - 1, -1, -1):
-            var s: Scalar[dtype] = y[i]
-            for j2 in range(i + 1, n):
-                s -= U[i, j2] * x_data[j2 * k + col]
-            x_data[i * k + col] = s / U[i, i]
-
-    return Matrix[Scalar[dtype]](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+            x[i * k + j] = _div(x[i * k + j], U[i, i])
 
 
-def _lu_substitute_core[
-    T: Numeric & Equatable,
-    origin_l: Origin,
-    origin_u: Origin,
-    origin_b: Origin,
-    //,
+def _solve_lu_core[
+    T: Copyable & Deinitable
 ](
-    L: MatrixView[T, origin_l],
-    U: MatrixView[T, origin_u],
+    L: MatrixView[T, _],
+    U: MatrixView[T, _],
     piv: List[Int],
-    b: MatrixView[T, origin_b],
+    b: MatrixView[T, _],
     function: String,
 ) raises -> Matrix[T]:
     """Solves `P A x = L U x = P b` given the factors of `lu`.
 
     Parameters:
-        T: The type of the matrix elements.
-        origin_l: The origin of L.
-        origin_u: The origin of U.
-        origin_b: The origin of the right-hand side.
+        T: The type of the elements.
 
     Args:
         L: The unit lower-triangular factor.
@@ -1400,58 +993,32 @@ def _lu_substitute_core[
         L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
     )
     var n = U.nrows()
-    var k = b.ncols()  # number of right-hand sides
-    var zero = T.zero()
-
+    var k = b.ncols()
     for i in range(n):
-        if U[i, i] == zero:
+        if _is_zero(U[i, i]):
             raise ValueError(
-                function=function,
-                message="Coefficient matrix A is singular.",
+                function=function, message="The matrix is singular."
             )
 
-    # Permute rows of b according to piv: Pb
-    var pb_data = List[T](length=n * k, fill=zero)
+    # x starts as the permuted right-hand side.
+    var x = List[T](capacity=n * k)
     for i in range(n):
-        var src_row = piv[i]
         for j in range(k):
-            pb_data[i * k + j] = b[src_row, j].copy()
-
-    # Allocate solution workspace x (n x k), row-major.
-    var x_data = List[T](length=n * k, fill=zero)
-
-    # For each right-hand side column:
-    for col in range(k):
-        # Forward substitution: Ly = Pb  (L is unit lower-triangular)
-        var y = List[T](length=n, fill=zero)
+            x.append(b[piv[i], j].copy())
+    if k != 1 or not _substitute_vector[lower=True](L, x, n):
         for i in range(n):
-            var s = pb_data[i * k + col].copy()
-            for j2 in range(i):
-                s = s - L[i, j2] * y[j2]
-            y[i] = s^
-
-        # Back substitution: Ux = y
-        for i in range(n - 1, -1, -1):
-            var s = y[i].copy()
-            for j2 in range(i + 1, n):
-                s = s - U[i, j2] * x_data[j2 * k + col]
-            x_data[i * k + col] = s / U[i, i]
-
-    return Matrix[T](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+            for j in range(i):
+                _subtract_scaled(x, i * k, L[i, j], j * k, k)
+    _back_substitute[T](U, x, n, k)
+    return Matrix[T](x^, n, k)
 
 
 def solve_lu[
-    dtype: DType, origin_b: Origin, //
+    T: Copyable & Deinitable, //
 ](
-    factors: Tuple[Matrix[Scalar[dtype]], Matrix[Scalar[dtype]], List[Int]],
-    b: MatrixView[Scalar[dtype], origin_b],
-) raises -> Matrix[Scalar[dtype]]:
+    factors: Tuple[Matrix[T], Matrix[T], List[Int]],
+    b: MatrixView[T, _],
+) raises -> Matrix[T]:
     """Solves Ax = b for x from the LU factorisation of A.
 
     `factors` is the triple `(L, U, P)` that `lu(A)` returns, passed as it
@@ -1468,40 +1035,7 @@ def solve_lu[
     A is singular when U has an exact zero on its diagonal, as in `solve`.
 
     Parameters:
-        dtype: The dtype of the matrix elements.
-        origin_b: The origin of the right-hand side.
-
-    Args:
-        factors: The triple `(L, U, P)` from `lu(A)`.
-        b: The right-hand side, an `n x 1` column or an `n x k` matrix for
-            several right-hand sides.
-
-    Returns:
-        A new matrix holding the solution, with the shape of b.
-
-    Raises:
-        ValueError: If L and U are not square and of one size, if P is not a
-            permutation, if b does not have as many rows as L, or if A is
-            singular.
-    """
-    return _lu_substitute(factors[0], factors[1], factors[2], b, "solve_lu()")
-
-
-def solve_lu[
-    T: Numeric & Equatable, origin_b: Origin, //
-](
-    factors: Tuple[Matrix[T], Matrix[T], List[Int]],
-    b: MatrixView[T, origin_b],
-) raises -> Matrix[T]:
-    """Solves Ax = b for x from the LU factorisation of A.
-
-    The form for arbitrary-precision and complex elements. It is as the
-    floating-point overload describes; `Decimal` quotients are rounded to the
-    type's precision.
-
-    Parameters:
         T: The type of the matrix elements.
-        origin_b: The origin of the right-hand side.
 
     Args:
         factors: The triple `(L, U, P)` from `lu(A)`.
@@ -1516,61 +1050,19 @@ def solve_lu[
             permutation, if b does not have as many rows as L, or if A is
             singular.
     """
-    return _lu_substitute_core(
+    return _solve_lu_core[T](
         factors[0], factors[1], factors[2], b, "solve_lu()"
     )
 
 
-def inv[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
-    """Computes the inverse of a square matrix view using LU decomposition.
-
-    Solves A @ X = I for X.
-
-    Raises:
-        ValueError: If the matrix is not square or is singular.
-    """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="inv()",
-            message="Matrix must be square to compute inverse.",
-        )
-    var n = view.nrows()
-
-    # Build identity matrix as RHS
-    var eye_data = List[Scalar[dtype]](length=n * n, fill=0)
-    for i in range(n):
-        eye_data[i * n + i] = 1
-    var I = Matrix[Scalar[dtype]](
-        buffer=eye_data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
-
-    return solve(view, I.view())
-
-
-def _inv_core[
-    T: Numeric & Equatable,
-    origin: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](view: MatrixView[T, origin]) raises -> Matrix[T]:
-    """Computes the inverse of a square matrix view using LU decomposition.
-
-    Solves A @ X = I for X.
+def inv[T: Copyable & Deinitable, //](a: MatrixView[T, _]) raises -> Matrix[T]:
+    """Computes the inverse of a square matrix, using LU decomposition.
 
     Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-        larger: Returns whether its first argument has the larger magnitude,
-            used to choose the pivot.
+        T: The type of the matrix elements: floating-point, decimal or complex.
 
     Args:
-        view: The square matrix or view to invert.
+        a: The square matrix or view to invert.
 
     Returns:
         A new matrix holding the inverse.
@@ -1578,85 +1070,50 @@ def _inv_core[
     Raises:
         ValueError: If the matrix is not square or is singular.
     """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="inv()",
-            message="Matrix must be square to compute inverse.",
-        )
-    var n = view.nrows()
-
-    # Build identity matrix as RHS
-    var eye_data = List[T](length=n * n, fill=T.zero())
-    var one = T.one()
-    for i in range(n):
-        eye_data[i * n + i] = one.copy()
-    var I = Matrix[T](
-        buffer=eye_data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
-
-    return _solve_core[larger=larger](view, I.view())
-
-
-def inv[
-    T: Numeric & Comparable, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> Matrix[T]:
-    """Computes the inverse of a square matrix view using LU decomposition.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to invert.
-
-    Returns:
-        A new matrix holding the inverse.
-
-    Raises:
-        ValueError: If the matrix is not square or is singular.
-    """
-    return _inv_core[larger=_larger_magnitude_ordered[T]](view)
-
-
-def inv[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Matrix[Complex[d]]:
-    """Computes the inverse of a square complex matrix view.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
-
-    Args:
-        view: The square matrix or view to invert.
-
-    Returns:
-        A new matrix holding the inverse.
-
-    Raises:
-        ValueError: If the matrix is not square or is singular.
-    """
-    return _inv_core[larger=_larger_magnitude_complex[d]](view)
+    return _solve_core[T](a, _identity[T](a.nrows()), "inv()")
 
 
 # ===---------------------------------------------------------------------- ===#
 # Matrix power
 # ===---------------------------------------------------------------------- ===#
-# Repeated multiplication by squaring: `A ** 13` costs five products rather
+# Repeated multiplication by squaring: `A ** 13` costs six products rather
 # than twelve. The exponent is an `Int` because only a whole number of
 # multiplications is defined; a fractional matrix power needs an
 # eigendecomposition and is a different routine.
 
 
+def _matrix_power_core[
+    T: Copyable & Deinitable
+](a: MatrixView[T, _], exponent: Int) raises -> Matrix[T]:
+    """Computes `matrix_power` with the given arithmetic."""
+    _check_square(a, "matrix_power()")
+    var result = _identity[T](a.nrows())
+    var base = a.to_matrix()
+    if exponent < 0:
+        comptime if _divides[T]():
+            base = _solve_core[T](a, result, "matrix_power()")
+        else:
+            raise ValueError(
+                function="matrix_power()",
+                message=(
+                    "An integer matrix has no integer inverse in general."
+                    " Convert it first, e.g. `a.astype[Float64]()`, or to a"
+                    " `Decimal` matrix for `BInt`."
+                ),
+            )
+    var remaining = abs(exponent)
+    while remaining > 0:
+        if remaining % 2 == 1:
+            result = _matmul(result, base)
+        remaining //= 2
+        if remaining > 0:
+            base = _matmul(base, base)
+    return result^
+
+
 def matrix_power[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin], exponent: Int) raises -> Matrix[
-    Scalar[dtype]
-]:
+    T: Copyable & Deinitable, //
+](a: MatrixView[T, _], exponent: Int) raises -> Matrix[T]:
     """Raises a square matrix to an integer power.
 
     `matrix_power(A, 3)` is `A @ A @ A`, `matrix_power(A, 0)` is the identity,
@@ -1664,85 +1121,10 @@ def matrix_power[
     `inv(A) @ inv(A)`. This is what `A ** n` calls.
 
     Parameters:
-        dtype: The dtype behind the element type, deduced rather than written.
-        origin: The origin of the input view.
-
-    Args:
-        view: The square matrix or view to raise.
-        exponent: The power to raise it to. May be negative.
-
-    Returns:
-        A new matrix holding the product.
-
-    Raises:
-        ValueError: If the matrix is not square, or if a negative exponent is
-            asked of a singular matrix.
-    """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="matrix_power()",
-            message="Matrix must be square to be raised to a power.",
-        )
-    var n = view.nrows()
-
-    var base: Matrix[Scalar[dtype]]
-    var remaining: Int
-    if exponent < 0:
-        comptime if dtype.is_floating_point():
-            base = inv(view)
-        else:
-            raise ValueError(
-                function="matrix_power()",
-                message=(
-                    "An integer matrix has no integer inverse in general."
-                    " Convert it first, e.g. `a.astype[Float64]()`."
-                ),
-            )
-        remaining = -exponent
-    else:
-        base = view.to_matrix()
-        remaining = exponent
-
-    var eye_data = List[Scalar[dtype]](length=n * n, fill=0)
-    for i in range(n):
-        eye_data[i * n + i] = 1
-    var result = Matrix[Scalar[dtype]](
-        buffer=eye_data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
-
-    while remaining > 0:
-        if remaining % 2 == 1:
-            result = linamo.routines.math.matmul(result.view(), base.view())
-        remaining //= 2
-        if remaining > 0:
-            base = linamo.routines.math.matmul(base.view(), base.view())
-    return result^
-
-
-def _matrix_power_core[
-    T: Numeric & Equatable,
-    origin: Origin,
-    //,
-    larger: def(T, T) raises thin -> Bool,
-](view: MatrixView[T, origin], exponent: Int) raises -> Matrix[T]:
-    """Raises a square arbitrary-precision matrix to an integer power.
-
-    `matrix_power(A, 3)` is `A @ A @ A`, `matrix_power(A, 0)` is the identity,
-    and a negative exponent inverts first: `matrix_power(A, -2)` is
-    `inv(A) @ inv(A)`. This is what `A ** n` calls.
-
-    Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the input view.
-        larger: Returns whether its first argument has the larger magnitude,
-            used to choose the pivot.
 
     Args:
-        view: The square matrix or view to raise.
+        a: The square matrix or view to raise.
         exponent: The power to raise it to. May be negative.
 
     Returns:
@@ -1750,103 +1132,9 @@ def _matrix_power_core[
 
     Raises:
         ValueError: If the matrix is not square, or if a negative exponent is
-            asked of a singular matrix.
+            asked of a singular matrix or of an integer one.
     """
-    if view.nrows() != view.ncols():
-        raise ValueError(
-            function="matrix_power()",
-            message="Matrix must be square to be raised to a power.",
-        )
-    var n = view.nrows()
-
-    var data = List[T](length=n * n, fill=T.zero())
-    for i in range(n):
-        data[i * n + i] = T.one()
-    var result = Matrix[T](
-        buffer=data^,
-        nrows=n,
-        ncols=n,
-        row_stride=n,
-        col_stride=1,
-    )
-
-    var base: Matrix[T]
-    var remaining: Int
-    if exponent < 0:
-        comptime if T == BigInt:
-            raise ValueError(
-                function="matrix_power()",
-                message=(
-                    "An integer matrix has no integer inverse in general."
-                    " Convert it first, e.g. to a `Decimal` matrix."
-                ),
-            )
-        else:
-            base = _inv_core[larger=larger](view)
-        remaining = -exponent
-    else:
-        base = view.to_matrix()
-        remaining = exponent
-
-    while remaining > 0:
-        if remaining % 2 == 1:
-            result = linamo.routines.math.matmul(result.view(), base.view())
-        remaining //= 2
-        if remaining > 0:
-            base = linamo.routines.math.matmul(base.view(), base.view())
-    return result^
-
-
-def matrix_power[
-    T: Numeric & Comparable, origin: Origin, //
-](view: MatrixView[T, origin], exponent: Int) raises -> Matrix[T]:
-    """Raises a square arbitrary-precision matrix to an integer power.
-
-    Parameters:
-        T: The type of the matrix elements.
-        origin: The origin of the input view.
-
-    Args:
-        view: The square matrix or view to raise.
-        exponent: The power to raise it to. May be negative.
-
-    Returns:
-        A new matrix holding the product.
-
-    Raises:
-        ValueError: If the matrix is not square, or if a negative exponent is
-            asked of a singular matrix.
-    """
-    return _matrix_power_core[larger=_larger_magnitude_ordered[T]](
-        view, exponent
-    )
-
-
-def matrix_power[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin], exponent: Int) raises -> Matrix[
-    Complex[d]
-]:
-    """Raises a square complex matrix to an integer power.
-
-    Parameters:
-        d: The component dtype of the matrix elements.
-        origin: The origin of the input view.
-
-    Args:
-        view: The square matrix or view to raise.
-        exponent: The power to raise it to. May be negative.
-
-    Returns:
-        A new matrix holding the product.
-
-    Raises:
-        ValueError: If the matrix is not square, or if a negative exponent is
-            asked of a singular matrix.
-    """
-    return _matrix_power_core[larger=_larger_magnitude_complex[d]](
-        view, exponent
-    )
+    return _matrix_power_core[T](a, exponent)
 
 
 def _check_full_rank[
@@ -1874,83 +1162,70 @@ def _check_full_rank[
             )
 
 
+def _check_least_squares(a: MatrixView, b_rows: Int) raises:
+    """Raises unless the system is overdetermined and b fits it."""
+    if a.nrows() < a.ncols():
+        raise ValueError(
+            function="lstsq()",
+            message=String(
+                (
+                    "Least squares needs at least as many rows as columns, but"
+                    " A is "
+                ),
+                a.nrows(),
+                "x",
+                a.ncols(),
+                ".",
+            ),
+        )
+    _check_rhs_rows(a, b_rows, "lstsq()")
+
+
 def lstsq[
-    dtype: DType, origin_a: Origin, origin_b: Origin, //
+    dtype: DType, //
 ](
-    A: MatrixView[Scalar[dtype], origin_a],
-    b: MatrixView[Scalar[dtype], origin_b],
+    A: MatrixView[Scalar[dtype], _],
+    b: MatrixView[Scalar[dtype], _],
 ) raises -> Matrix[Scalar[dtype]]:
     """Solves the least squares problem min ||Ax - b||₂ via QR decomposition.
 
     Works for overdetermined systems (m >= n). For multiple right-hand
     sides, b should have shape (m x k).
 
+    Args:
+        A: The coefficients, an m x n matrix or view.
+        b: The right-hand sides, one in each column.
+
+    Returns:
+        The n x k matrix of solutions.
+
     Raises:
         ValueError: If A has fewer rows than columns, if the shapes do not
             match, or if a column of A is, up to rounding, a combination of the
             others. `pinv(A) @ b` gives the shortest solution in that case.
     """
-    var m = A.nrows()
+    comptime assert dtype.is_floating_point(), _DIVIDES
+    _check_least_squares(A, b.nrows())
     var n = A.ncols()
-    if m < n:
-        raise ValueError(
-            function="lstsq()",
-            message="Least squares requires nrows >= ncols (overdetermined).",
-        )
-    if b.nrows() != m:
-        raise ValueError(
-            function="lstsq()",
-            message="Dimensions of A and b do not match: A has "
-            + String(m)
-            + " rows but b has "
-            + String(b.nrows())
-            + " rows.",
-        )
-
-    var k = b.ncols()  # number of right-hand sides
-
-    # QR decomposition: A = Q R  (Q: m×m, R: m×n)
-    var qr_result = qr(A)
-    ref Q = qr_result[0]
-    ref R = qr_result[1]
-
-    _check_full_rank[size=_abs_scalar[dtype]](R, m)
-
-    # Compute Q^T b (m×m transposed @ m×k = m×k).
-    # We only need the first n rows of Q^T b.
-    var qtb_data = List[Scalar[dtype]](unsafe_uninit_length=n * k)
-    for i in range(n):
-        for j in range(k):
-            var s: Scalar[dtype] = 0
-            for p in range(m):
-                # Q^T[i, p] = Q[p, i]  (Q is stored row-major, m×m)
-                s += Q._data[p * m + i] * b[p, j]
-            qtb_data[i * k + j] = s
-
-    # Back substitution: R1 x = (Q^T b)[:n]
-    var x_data = List[Scalar[dtype]](length=n * k, fill=0)
-    for col in range(k):
-        for i in range(n - 1, -1, -1):
-            var s: Scalar[dtype] = qtb_data[i * k + col]
-            for j2 in range(i + 1, n):
-                s -= R._data[i * n + j2] * x_data[j2 * k + col]
-            x_data[i * k + col] = s / R._data[i * n + i]
-
-    return Matrix[Scalar[dtype]](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+    var r = A.to_matrix()
+    var x = b.to_matrix()
+    _reflect(r, x)
+    _check_full_rank[size=_abs_scalar[dtype]](r, A.nrows())
+    # The first n rows of Q^H b are the right-hand side of R x = Q^H b.
+    var data = x._data.copy()
+    data.shrink(n * b.ncols())
+    _back_substitute[Scalar[dtype]](r, data, n, b.ncols())
+    return Matrix(data^, n, b.ncols())
 
 
 def lstsq[
-    d: DType, origin_a: Origin, origin_b: Origin, //
+    d: DType, //
 ](
-    A: MatrixView[Complex[d], origin_a],
-    b: MatrixView[Complex[d], origin_b],
-) raises -> Matrix[Complex[d]]:
+    A: MatrixView[Complex[d], _],
+    b: MatrixView[Complex[d], _],
+) raises -> Matrix[
+    Complex[d]
+]:
     """Solves the complex least squares problem min ||Ax - b|| via QR.
 
     Works for overdetermined systems (m >= n). For multiple right-hand sides,
@@ -1964,8 +1239,6 @@ def lstsq[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin_a: The origin of the coefficient matrix.
-        origin_b: The origin of the right-hand side.
 
     Args:
         A: The coefficient matrix or view, with at least as many rows as
@@ -1979,59 +1252,17 @@ def lstsq[
         ValueError: If A has fewer rows than columns, if the shapes do not
             match, or if A is rank-deficient.
     """
-    var m = A.nrows()
+    _check_least_squares(A, b.nrows())
     var n = A.ncols()
-    if m < n:
-        raise ValueError(
-            function="lstsq()",
-            message="Least squares requires nrows >= ncols (overdetermined).",
-        )
-    if b.nrows() != m:
-        raise ValueError(
-            function="lstsq()",
-            message="Dimensions of A and b do not match: A has "
-            + String(m)
-            + " rows but b has "
-            + String(b.nrows())
-            + " rows.",
-        )
-
-    var k = b.ncols()  # number of right-hand sides
-
-    var qr_result = qr(A)
-    ref Q = qr_result[0]
-    ref R = qr_result[1]
-
-    _check_full_rank[size=_abs_complex[d]](R, m)
-
-    # (Q^H b), of which only the first n rows are needed.
-    var qhb_data = List[Complex[d]](length=n * k, fill=Complex[d].zero())
-    for i in range(n):
-        for j in range(k):
-            var s = Complex[d].zero()
-            for p in range(m):
-                # Q^H[i, p] is the conjugate of Q[p, i].
-                s = s + Q._data[p * m + i].conj() * b[p, j]
-            qhb_data[i * k + j] = s^
-
-    # Back substitution: R1 x = (Q^H b)[:n]
-    var x_data = List[Complex[d]](length=n * k, fill=Complex[d].zero())
-    for col in range(k):
-        for i in range(n - 1, -1, -1):
-            var s = qhb_data[i * k + col].copy()
-            for j2 in range(i + 1, n):
-                s = s - R._data[i * n + j2] * x_data[j2 * k + col]
-            # A zero on R's diagonal means a rank-deficient A; the element
-            # type's division raises rather than returning an infinity.
-            x_data[i * k + col] = s / R._data[i * n + i]
-
-    return Matrix[Complex[d]](
-        buffer=x_data^,
-        nrows=n,
-        ncols=k,
-        row_stride=k,
-        col_stride=1,
-    )
+    var r = A.to_matrix()
+    var x = b.to_matrix()
+    _reflect(r, x)
+    _check_full_rank[size=_abs_complex[d]](r, A.nrows())
+    # The first n rows of Q^H b are the right-hand side of R x = Q^H b.
+    var data = x._data.copy()
+    data.shrink(n * b.ncols())
+    _back_substitute[Complex[d]](r, data, n, b.ncols())
+    return Matrix(data^, n, b.ncols())
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -2068,11 +1299,11 @@ def lstsq[
 # at least as many rows as columns, and the two cases differ in how the
 # result is unpacked, not in any arithmetic.
 #
-# The complex core keeps real and imaginary parts in separate lists. The
-# rotation is the real one after multiplying column q by the conjugate of the
-# phase of gamma = w_p^H w_q, which makes that inner product real and positive;
-# the same scaling goes on V, so V stays unitary. The tests check this by
-# reconstruction, by unitarity and against the real embedding.
+# One core serves both kinds of element. A complex column is stored as its real
+# parts and then its imaginary parts, so that its norm, and a rotation by a real
+# angle, are those of a real column of twice the length. Before the rotation,
+# column q is multiplied by the conjugate of the phase of gamma = w_p^H w_q,
+# which makes that inner product real; so is V's column q, so V stays unitary.
 #
 # Scaling. The working copy is first divided by a power of two that puts its
 # largest magnitude in [1, 2), and S is multiplied back at the end (see
@@ -2266,81 +1497,71 @@ def _negligible[dtype: DType]() -> Scalar[dtype]:
     return 4 / max_finite[dtype]()
 
 
-def _complete_real[
-    dtype: DType
+def _complete[
+    dtype: DType, //, parts: Int
 ](mut u: List[Scalar[dtype]], rows: Int, known: Int, total: Int):
     """Fills columns `known` to `total - 1` of `u` to extend an orthonormal set.
 
-    `u` is column-major `rows x total`, and its first `known` columns are
-    orthonormal. For each missing column the standard basis vector `e_i` whose
-    row of `u` has the least squared norm is orthogonalised against the
-    columns so far, twice, and normalised. The squared norms of the rows sum
-    to the number of known columns `c < rows`, so the least is at most `c /
-    rows` and the residual of that `e_i` has norm at least
-    `sqrt((rows - c) / rows) >= 1 / sqrt(rows)`: it cannot cancel away. The
-    second pass is the usual reorthogonalisation that keeps the result
-    orthogonal to working precision. Both are assumptions of this routine, not
-    taken from a source.
-
-    Parameters:
-        dtype: The dtype of the elements.
-
-    Args:
-        u: The column-major buffer to extend in place.
-        rows: The number of rows.
-        known: The number of leading columns already set.
-        total: The number of columns wanted.
+    `u` is stored as in `_svd_core`. For each missing column the unit vector
+    whose row of `u` has the least norm is made orthogonal to the columns so
+    far and normalised. With `c < rows` columns known, its remainder has a norm
+    of at least `1 / sqrt(rows)`, so it cannot cancel away. The second pass
+    removes the rounding errors of the first.
     """
-    var rown = List[Scalar[dtype]](length=rows, fill=0)
-    for j in range(known):
-        for i in range(rows):
-            rown[i] += u[j * rows + i] * u[j * rows + i]
-    for c in range(known, total):
-        var best = 0
-        for i in range(1, rows):
-            if rown[i] < rown[best]:
-                best = i
-        for i in range(rows):
-            u[c * rows + i] = 0
-        u[c * rows + best] = 1
-        for _pass in range(2):
-            for j in range(c):
-                var dot = Scalar[dtype](0)
-                for i in range(rows):
-                    dot += u[j * rows + i] * u[c * rows + i]
-                for i in range(rows):
-                    u[c * rows + i] -= dot * u[j * rows + i]
-        var nrm = Scalar[dtype](0)
-        for i in range(rows):
-            nrm += u[c * rows + i] * u[c * rows + i]
-        nrm = sqrt(nrm)
-        for i in range(rows):
-            u[c * rows + i] /= nrm
-            rown[i] += u[c * rows + i] * u[c * rows + i]
+    var h = parts * rows
+    var row_norms = List[Scalar[dtype]](length=rows, fill=0)
+    for j in range(total):
+        var uj = at(u, j * h)
+        if j >= known:
+            var best = 0
+            for i in range(1, rows):
+                if row_norms[i] < row_norms[best]:
+                    best = i
+            for i in range(h):
+                u[j * h + i] = 0
+            u[j * h + best] = 1
+            for _pass in range(2):
+                for k in range(j):
+                    var uk = at(u, k * h)
+                    var re = dot(uk, uj, h)
+                    comptime if parts == 2:
+                        var im = _imaginary_dot(uk, uj, rows)
+                        add_scaled(uj, im, at(u, k * h + rows), rows)
+                        add_scaled(at(u, j * h + rows), -im, uk, rows)
+                    add_scaled(uj, -re, uk, h)
+            var length = sqrt(dot(uj, uj, h))
+            for i in range(h):
+                u[j * h + i] /= length
+        for i in range(h):
+            row_norms[i % rows] += u[j * h + i] * u[j * h + i]
 
 
-def _svd_real_core[
-    dtype: DType
+def _imaginary_dot[
+    dtype: DType, //
+](
+    x: Pointer[Scalar[dtype], MutAnyOrigin],
+    y: Pointer[Scalar[dtype], MutAnyOrigin],
+    n: Int,
+) -> Scalar[dtype]:
+    """Returns the imaginary part of `x^H y` for two split complex columns."""
+    return dot(x, y.unsafe_offset(n), n) - dot(x.unsafe_offset(n), y, n)
+
+
+def _svd_core[
+    dtype: DType, //, parts: Int
 ](mut w: List[Scalar[dtype]], rows: Int, cols: Int, full: Bool) raises -> Tuple[
     List[Scalar[dtype]], List[Scalar[dtype]], List[Scalar[dtype]]
 ]:
     """Runs one-sided Jacobi on the column-major `rows x cols` matrix `w`.
 
-    Requires `rows >= cols`. `w` is overwritten.
-
-    Parameters:
-        dtype: The dtype of the elements.
-
-    Args:
-        w: The working matrix, column-major.
-        rows: The number of rows, at least `cols`.
-        cols: The number of columns.
-        full: Whether `U` is `rows x rows` rather than `rows x cols`.
+    Requires `rows >= cols`, and overwrites `w`. With `parts=2` the matrix is
+    complex, and a column holds its `rows` real parts and then its imaginary
+    ones. Norms and rotations are the same for both.
 
     Returns:
-        The triple `(U, S, V)`: `U` is column-major `rows x ucols`, `S`
-        holds `cols` descending singular values, and `V` is column-major
-        `cols x cols`, so that `A = U[:, :cols] diag(S) V^T`.
+        The triple `(U, S, V)`, with `A = U[:, :cols] diag(S) V^H`. `U` has
+        `rows` columns if `full` and else `cols`, `V` is `cols x cols`, and both
+        are stored like `w`. `S` holds `cols` descending singular values.
 
     Raises:
         ValueError: If the input is not finite, or if the sweeps do not
@@ -2349,13 +1570,15 @@ def _svd_real_core[
     # See "Scaling" in the section comment.
     var scale = _power_of_two_below(_max_abs_or_raise(w))
     if scale != 1:
-        for i in range(rows * cols):
+        for i in range(len(w)):
             w[i] /= scale
     var negligible = _negligible[dtype]()
 
-    var v = List[Scalar[dtype]](length=cols * cols, fill=0)
+    var wh = parts * rows  # The length of a column of W, and of V.
+    var vh = parts * cols
+    var v = List[Scalar[dtype]](length=vh * cols, fill=0)
     for i in range(cols):
-        v[i * cols + i] = 1
+        v[i * vh + i] = 1
 
     var tol = _svd_tol[dtype](rows)
     var converged = False
@@ -2363,350 +1586,161 @@ def _svd_real_core[
         var rotated = False
         for p in range(cols - 1):
             for q in range(p + 1, cols):
-                var alpha = Scalar[dtype](0)
-                var beta = Scalar[dtype](0)
-                var gamma = Scalar[dtype](0)
-                for i in range(rows):
-                    var x = w[p * rows + i]
-                    var y = w[q * rows + i]
-                    alpha += x * x
-                    beta += y * y
-                    gamma += x * y
+                var wp = at(w, p * wh)
+                var wq = at(w, q * wh)
+                var vq = at(v, q * vh)
+                var alpha = dot(wp, wp, wh)
+                var beta = dot(wq, wq, wh)
                 # A zero or negligible column takes no part: see `_negligible`.
                 if alpha < negligible or beta < negligible:
                     continue
+                var gamma = dot(wp, wq, wh)
+                var size = abs(gamma)
+                var im = Scalar[dtype](0)
+                comptime if parts == 2:
+                    im = _imaginary_dot(wp, wq, rows)
+                    size = Complex[dtype](gamma, im).norm()
                 # Demmel and Veselic 1992, Alg. 4.1: the pair is orthogonal
                 # when |gamma| / sqrt(alpha * beta) <= tol. The two roots are
                 # taken apart so that the product cannot underflow.
-                if abs(gamma) <= tol * sqrt(alpha) * sqrt(beta):
+                if size <= tol * sqrt(alpha) * sqrt(beta):
                     continue
                 rotated = True
-                var rot = _jacobi_cs(alpha, beta, gamma)
-                var cs = rot[0]
-                var sn = rot[1]
-                for i in range(rows):
-                    var x = w[p * rows + i]
-                    var y = w[q * rows + i]
-                    w[p * rows + i] = cs * x - sn * y
-                    w[q * rows + i] = sn * x + cs * y
-                for i in range(cols):
-                    var x = v[p * cols + i]
-                    var y = v[q * cols + i]
-                    v[p * cols + i] = cs * x - sn * y
-                    v[q * cols + i] = sn * x + cs * y
+                comptime if parts == 2:
+                    # Turn the phase of column q, so that gamma is real.
+                    var c = gamma / size
+                    var s = -im / size
+                    rotate(wq, wq.unsafe_offset(rows), rows, c, s)
+                    rotate(vq, vq.unsafe_offset(cols), cols, c, s)
+                    gamma = size
+                var cs, sn = _jacobi_cs(alpha, beta, gamma)
+                rotate(wp, wq, wh, cs, sn)
+                rotate(at(v, p * vh), vq, vh, cs, sn)
         if not rotated:
             converged = True
             break
     if not converged:
         raise ValueError(
             function="svd()",
-            message="Jacobi iteration did not converge in "
-            + String(_SVD_MAX_SWEEPS)
-            + " sweeps.",
+            message=String(
+                "Jacobi iteration did not converge in ",
+                _SVD_MAX_SWEEPS,
+                " sweeps.",
+            ),
         )
 
     # The singular values are the norms of the columns, which are now
-    # orthogonal.
+    # orthogonal. Each rotation leaves V's columns off unit length by a rounding
+    # error, and W's by the same factor. Divide both by it.
     var norms = List[Scalar[dtype]](length=cols, fill=0)
     for j in range(cols):
-        var s = Scalar[dtype](0)
-        for i in range(rows):
-            s += w[j * rows + i] * w[j * rows + i]
-        norms[j] = sqrt(s)
-        if s < sqrt(negligible):
-            # The squares are near or below the underflow threshold, so sum
-            # them after dividing by the largest entry.
-            var largest = Scalar[dtype](0)
-            for i in range(rows):
-                largest = max(largest, abs(w[j * rows + i]))
+        var length = sqrt(dot(at(v, j * vh), at(v, j * vh), vh))
+        for i in range(vh):
+            v[j * vh + i] /= length
+        for i in range(wh):
+            w[j * wh + i] /= length
+        # Squares near or below the underflow threshold are inexact, so the
+        # column is divided by its largest entry first.
+        var squares = dot(at(w, j * wh), at(w, j * wh), wh)
+        var largest = Scalar[dtype](1)
+        if squares < sqrt(negligible):
+            largest = 0
+            for i in range(wh):
+                largest = max(largest, abs(w[j * wh + i]))
+            squares = 0
             if largest > 0:
-                var scaled = Scalar[dtype](0)
-                for i in range(rows):
-                    var x = w[j * rows + i] / largest
-                    scaled += x * x
-                norms[j] = largest * sqrt(scaled)
-    # Each rotation leaves V's columns off unit length by a rounding error, and
-    # W's by the same factor. Divide both by it.
-    for j in range(cols):
-        var s = Scalar[dtype](0)
-        for i in range(cols):
-            s += v[j * cols + i] * v[j * cols + i]
-        s = sqrt(s)
-        norms[j] /= s
-        for i in range(cols):
-            v[j * cols + i] /= s
-        for i in range(rows):
-            w[j * rows + i] /= s
+                for i in range(wh):
+                    var x = w[j * wh + i] / largest
+                    squares += x * x
+        norms[j] = largest * sqrt(squares)
 
     var order = _descending_order(norms)
-    var least_norm = sqrt(negligible)
-
     var ucols = rows if full else cols
-    var u = List[Scalar[dtype]](length=rows * ucols, fill=0)
-    var sv = List[Scalar[dtype]](length=cols, fill=0)
-    var vs = List[Scalar[dtype]](length=cols * cols, fill=0)
+    var u = List[Scalar[dtype]](length=wh * ucols, fill=0)
+    var s = List[Scalar[dtype]](length=cols, fill=0)
+    var v_sorted = List[Scalar[dtype]](length=vh * cols, fill=0)
     var known = 0
     for k in range(cols):
         var j = order[k]
-        sv[k] = norms[j] * scale
-        for i in range(cols):
-            vs[k * cols + i] = v[j * cols + i]
+        s[k] = norms[j] * scale
+        for i in range(vh):
+            v_sorted[k * vh + i] = v[j * vh + i]
         # A zero or negligible column has no left singular vector of its own
         # (a negligible one was never orthogonalised). These sort last, so
         # the columns still unset are one tail.
-        if norms[j] >= least_norm:
-            for i in range(rows):
-                u[k * rows + i] = w[j * rows + i] / norms[j]
+        if norms[j] >= sqrt(negligible):
+            for i in range(wh):
+                u[k * wh + i] = w[j * wh + i] / norms[j]
             known = k + 1
-    _complete_real(u, rows, known, ucols)
-    return (u^, sv^, vs^)
+    _complete[parts](u, rows, known, ucols)
+    return (u^, s^, v_sorted^)
 
 
-def _complete_complex[
-    d: DType
-](
-    mut ur: List[Scalar[d]],
-    mut ui: List[Scalar[d]],
-    rows: Int,
-    known: Int,
-    total: Int,
-):
-    """Extends an orthonormal set of complex columns, as `_complete_real`.
-
-    The real and imaginary parts are in `ur` and `ui`, column-major. The
-    inner product conjugates the first factor, and the argument for the
-    choice of `e_i` and for the second pass is the real one verbatim.
-
-    Parameters:
-        d: The component dtype.
-
-    Args:
-        ur: The real parts, extended in place.
-        ui: The imaginary parts, extended in place.
-        rows: The number of rows.
-        known: The number of leading columns already set.
-        total: The number of columns wanted.
-    """
-    var rown = List[Scalar[d]](length=rows, fill=0)
-    for j in range(known):
-        for i in range(rows):
-            var k = j * rows + i
-            rown[i] += ur[k] * ur[k] + ui[k] * ui[k]
-    for c in range(known, total):
-        var best = 0
-        for i in range(1, rows):
-            if rown[i] < rown[best]:
-                best = i
-        for i in range(rows):
-            ur[c * rows + i] = 0
-            ui[c * rows + i] = 0
-        ur[c * rows + best] = 1
-        for _pass in range(2):
-            for j in range(c):
-                # dot = u_j^H u_c
-                var dr = Scalar[d](0)
-                var di = Scalar[d](0)
-                for i in range(rows):
-                    var a = j * rows + i
-                    var b = c * rows + i
-                    dr += ur[a] * ur[b] + ui[a] * ui[b]
-                    di += ur[a] * ui[b] - ui[a] * ur[b]
-                for i in range(rows):
-                    var a = j * rows + i
-                    var b = c * rows + i
-                    ur[b] -= dr * ur[a] - di * ui[a]
-                    ui[b] -= dr * ui[a] + di * ur[a]
-        var nrm = Scalar[d](0)
-        for i in range(rows):
-            var b = c * rows + i
-            nrm += ur[b] * ur[b] + ui[b] * ui[b]
-        nrm = sqrt(nrm)
-        for i in range(rows):
-            var b = c * rows + i
-            ur[b] /= nrm
-            ui[b] /= nrm
-            rown[i] += ur[b] * ur[b] + ui[b] * ui[b]
+def _split_scalar[d: DType](x: Scalar[d]) -> Tuple[Scalar[d], Scalar[d]]:
+    return (x, 0)
 
 
-def _svd_complex_core[
-    d: DType
-](
-    mut wr: List[Scalar[d]],
-    mut wi: List[Scalar[d]],
-    rows: Int,
-    cols: Int,
-    full: Bool,
-) raises -> Tuple[
-    List[Scalar[d]],
-    List[Scalar[d]],
-    List[Scalar[d]],
-    List[Scalar[d]],
-    List[Scalar[d]],
+def _join_scalar[d: DType](re: Scalar[d], im: Scalar[d]) -> Scalar[d]:
+    return re
+
+
+def _split_complex[d: DType](x: Complex[d]) -> Tuple[Scalar[d], Scalar[d]]:
+    return (x.re(), x.im())
+
+
+def _join_complex[d: DType](re: Scalar[d], im: Scalar[d]) -> Complex[d]:
+    return Complex[d](re, im)
+
+
+def _svd[
+    T: Copyable & Deinitable,
+    dtype: DType,
+    //,
+    parts: Int,
+    split: def(T) thin -> Tuple[Scalar[dtype], Scalar[dtype]],
+    join: def(Scalar[dtype], Scalar[dtype]) thin -> T,
+](a: MatrixView[T, _], full: Bool) raises -> Tuple[
+    Matrix[T], List[Scalar[dtype]], Matrix[T]
 ]:
-    """Runs one-sided Jacobi on a complex column-major `rows x cols` matrix.
+    """Computes `svd` of a matrix with at least as many rows as columns.
 
-    The complex twin of `_svd_real_core`, with the real and imaginary parts
-    of `w` in `wr` and `wi`. Requires `rows >= cols`. Both are overwritten.
-
-    Parameters:
-        d: The component dtype.
-
-    Args:
-        wr: The real parts of the working matrix.
-        wi: The imaginary parts of the working matrix.
-        rows: The number of rows, at least `cols`.
-        cols: The number of columns.
-        full: Whether `U` is `rows x rows` rather than `rows x cols`.
-
-    Returns:
-        The tuple `(Ur, Ui, S, Vr, Vi)`: the real and imaginary parts of the
-        column-major `U` (`rows x ucols`), the real descending singular
-        values, and the parts of the column-major `V` (`cols x cols`), so
-        that `A = U[:, :cols] diag(S) V^H`.
-
-    Raises:
-        ValueError: If the input is not finite, or if the sweeps do not
-            converge.
+    `Float16` is worked out in `Float32`, since the squares of the columns do
+    not fit in its range.
     """
-    var largest_re = _max_abs_or_raise(wr)
-    var largest_im = _max_abs_or_raise(wi)
-    var scale = _power_of_two_below(
-        largest_re if largest_re > largest_im else largest_im
-    )
-    if scale != 1:
-        for i in range(rows * cols):
-            wr[i] /= scale
-            wi[i] /= scale
-    var negligible = _negligible[d]()
+    comptime wide = DType.float32 if dtype == DType.float16 else dtype
+    var m = a.nrows()
+    var n = a.ncols()
+    var w = List[Scalar[wide]](length=parts * m * n, fill=0)
+    for j in range(n):
+        for i in range(m):
+            var re, im = split(a[i, j])
+            w[parts * j * m + i] = re.cast[wide]()
+            comptime if parts == 2:
+                w[parts * j * m + m + i] = im.cast[wide]()
+    var usv = _svd_core[parts](w, m, n, full)
 
-    var vr = List[Scalar[d]](length=cols * cols, fill=0)
-    var vi = List[Scalar[d]](length=cols * cols, fill=0)
-    for i in range(cols):
-        vr[i * cols + i] = 1
-
-    var tol = _svd_tol[d](rows)
-    var converged = False
-    for _sweep in range(_SVD_MAX_SWEEPS):
-        var rotated = False
-        for p in range(cols - 1):
-            for q in range(p + 1, cols):
-                var alpha = Scalar[d](0)
-                var beta = Scalar[d](0)
-                var gr = Scalar[d](0)
-                var gi = Scalar[d](0)
-                for i in range(rows):
-                    var a = p * rows + i
-                    var b = q * rows + i
-                    alpha += wr[a] * wr[a] + wi[a] * wi[a]
-                    beta += wr[b] * wr[b] + wi[b] * wi[b]
-                    # gamma = w_p^H w_q
-                    gr += wr[a] * wr[b] + wi[a] * wi[b]
-                    gi += wr[a] * wi[b] - wi[a] * wr[b]
-                if alpha < negligible or beta < negligible:
-                    continue
-                # |gamma|, with the larger part factored out so that two
-                # small parts do not square into an underflow.
-                var gbig = abs(gr) if abs(gr) > abs(gi) else abs(gi)
-                if gbig == 0:
-                    continue
-                var gabs = gbig * sqrt(
-                    (gr / gbig) * (gr / gbig) + (gi / gbig) * (gi / gbig)
-                )
-                # Same test as the real core, on |gamma|.
-                if gabs <= tol * sqrt(alpha) * sqrt(beta):
-                    continue
-                rotated = True
-                # u = gamma / |gamma|. Scaling column q by conj(u) makes the
-                # inner product |gamma|, and the rotation is the real one.
-                var ur = gr / gabs
-                var ui = gi / gabs
-                var rot = _jacobi_cs(alpha, beta, gabs)
-                var cs = rot[0]
-                var sn = rot[1]
-                for i in range(rows):
-                    var a = p * rows + i
-                    var b = q * rows + i
-                    var yr = ur * wr[b] + ui * wi[b]
-                    var yi = ur * wi[b] - ui * wr[b]
-                    var xr = wr[a]
-                    var xi = wi[a]
-                    wr[a] = cs * xr - sn * yr
-                    wi[a] = cs * xi - sn * yi
-                    wr[b] = sn * xr + cs * yr
-                    wi[b] = sn * xi + cs * yi
-                for i in range(cols):
-                    var a = p * cols + i
-                    var b = q * cols + i
-                    var yr = ur * vr[b] + ui * vi[b]
-                    var yi = ur * vi[b] - ui * vr[b]
-                    var xr = vr[a]
-                    var xi = vi[a]
-                    vr[a] = cs * xr - sn * yr
-                    vi[a] = cs * xi - sn * yi
-                    vr[b] = sn * xr + cs * yr
-                    vi[b] = sn * xi + cs * yi
-        if not rotated:
-            converged = True
-            break
-    if not converged:
-        raise ValueError(
-            function="svd()",
-            message="Jacobi iteration did not converge in "
-            + String(_SVD_MAX_SWEEPS)
-            + " sweeps.",
-        )
-
-    var norms = List[Scalar[d]](length=cols, fill=0)
-    for j in range(cols):
-        var s = Scalar[d](0)
+    def to_matrix(x: List[Scalar[wide]], rows: Int, cols: Int) {} -> Matrix[T]:
+        var data = List[T](capacity=rows * cols)
         for i in range(rows):
-            var k = j * rows + i
-            s += wr[k] * wr[k] + wi[k] * wi[k]
-        norms[j] = sqrt(s)
-        if s < sqrt(negligible):
-            # The squares are near or below the underflow threshold, so sum
-            # them after dividing by the largest component.
-            var largest = Scalar[d](0)
-            for i in range(rows):
-                var k = j * rows + i
-                largest = max(largest, max(abs(wr[k]), abs(wi[k])))
-            if largest > 0:
-                var scaled = Scalar[d](0)
-                for i in range(rows):
-                    var k = j * rows + i
-                    var x = wr[k] / largest
-                    var y = wi[k] / largest
-                    scaled += x * x + y * y
-                norms[j] = largest * sqrt(scaled)
-    var order = _descending_order(norms)
-    var least_norm = sqrt(negligible)
+            for j in range(cols):
+                var k = parts * j * rows + i
+                var im = Scalar[dtype](0)
+                comptime if parts == 2:
+                    im = x[k + rows].cast[dtype]()
+                data.append(join(x[k].cast[dtype](), im))
+        return Matrix[T](data^, rows, cols)
 
-    var ucols = rows if full else cols
-    var ur_out = List[Scalar[d]](length=rows * ucols, fill=0)
-    var ui_out = List[Scalar[d]](length=rows * ucols, fill=0)
-    var sv = List[Scalar[d]](length=cols, fill=0)
-    var vr_out = List[Scalar[d]](length=cols * cols, fill=0)
-    var vi_out = List[Scalar[d]](length=cols * cols, fill=0)
-    var known = 0
-    for k in range(cols):
-        var j = order[k]
-        sv[k] = norms[j] * scale
-        for i in range(cols):
-            vr_out[k * cols + i] = vr[j * cols + i]
-            vi_out[k * cols + i] = vi[j * cols + i]
-        if norms[j] >= least_norm:
-            for i in range(rows):
-                ur_out[k * rows + i] = wr[j * rows + i] / norms[j]
-                ui_out[k * rows + i] = wi[j * rows + i] / norms[j]
-            known = k + 1
-    _complete_complex(ur_out, ui_out, rows, known, ucols)
-    return (ur_out^, ui_out^, sv^, vr_out^, vi_out^)
+    return (
+        to_matrix(usv[0], m, m if full else n),
+        [s.cast[dtype]() for s in usv[1]],
+        conj_transpose(to_matrix(usv[2], n, n)),
+    )
 
 
 def svd[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    view: MatrixView[Scalar[dtype], origin], *, full_matrices: Bool = True
+    a: MatrixView[Scalar[dtype], _], *, full_matrices: Bool = True
 ) raises -> Tuple[
     Matrix[Scalar[dtype]], List[Scalar[dtype]], Matrix[Scalar[dtype]]
 ]:
@@ -2740,14 +1774,13 @@ def svd[
 
     The element type must be floating-point: the method takes square roots,
     and an integer matrix would be truncated. Integer dtypes are refused at
-    compile time; convert first, e.g. `m.astype[Float64]()`.
+    compile time; convert first, e.g. `a.astype[Float64]()`.
 
     Parameters:
         dtype: The data type of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to decompose.
+        a: The matrix or view to decompose.
         full_matrices: Whether `U` and `Vh` are square.
 
     Returns:
@@ -2761,54 +1794,23 @@ def svd[
     comptime assert dtype.is_floating_point(), (
         "svd needs a floating-point element type: it takes square roots, and"
         " an integer matrix would be truncated. Convert first, e.g."
-        " `m.astype[Float64]()`."
+        " `a.astype[Float64]()`."
     )
-    var m = view.nrows()
-    var n = view.ncols()
-
-    # Factor the tall orientation: A itself if m >= n, else A^T (real).
-    var tall = m >= n
-    var rows = m if tall else n
-    var cols = n if tall else m
-    var w = List[Scalar[dtype]](length=rows * cols, fill=0)
-    for j in range(cols):
-        for i in range(rows):
-            w[j * rows + i] = view[i, j] if tall else view[j, i]
-    var ucols = rows if full_matrices else cols
-    var res = _svd_real_core[dtype](w, rows, cols, full_matrices)
-    ref ubuf = res[0]
-    ref vbuf = res[2]
-
-    # tall: U = ubuf (m x ucols), Vh = vbuf^T (n x n).
-    # wide: U = vbuf (m x m), Vh = ubuf^T (ucols x n).
-    var ur = m
-    var uc = ucols if tall else m
-    var vr = n if tall else ucols
-    var vc = n
-    var u_data = List[Scalar[dtype]](length=ur * uc, fill=0)
-    var vh_data = List[Scalar[dtype]](length=vr * vc, fill=0)
-    for i in range(ur):
-        for j in range(uc):
-            u_data[i * uc + j] = ubuf[j * m + i] if tall else vbuf[j * m + i]
-    for i in range(vr):
-        for j in range(vc):
-            vh_data[i * vc + j] = vbuf[i * n + j] if tall else ubuf[i * n + j]
-    return (
-        Matrix[Scalar[dtype]](
-            buffer=u_data^, nrows=ur, ncols=uc, row_stride=uc, col_stride=1
-        ),
-        res[1].copy(),
-        Matrix[Scalar[dtype]](
-            buffer=vh_data^, nrows=vr, ncols=vc, row_stride=vc, col_stride=1
-        ),
-    )
+    comptime factor = _svd[
+        parts=1, split=_split_scalar[dtype], join=_join_scalar[dtype]
+    ]
+    if a.nrows() >= a.ncols():
+        return factor(a, full_matrices)
+    # A^H = U S V^H gives A = V S U^H.
+    var usv = factor(transpose(a), full_matrices)
+    return (transpose(usv[2]), usv[1].copy(), transpose(usv[0]))
 
 
 def svd[
-    d: DType, origin: Origin, //
-](
-    view: MatrixView[Complex[d], origin], *, full_matrices: Bool = True
-) raises -> Tuple[Matrix[Complex[d]], List[Scalar[d]], Matrix[Complex[d]]]:
+    d: DType, //
+](a: MatrixView[Complex[d], _], *, full_matrices: Bool = True) raises -> Tuple[
+    Matrix[Complex[d]], List[Scalar[d]], Matrix[Complex[d]]
+]:
     """Computes the singular value decomposition of a complex matrix.
 
     As the real overload, with `Vh` the conjugate transpose of `V`: `U` and
@@ -2817,10 +1819,9 @@ def svd[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to decompose.
+        a: The matrix or view to decompose.
         full_matrices: Whether `U` and `Vh` are square.
 
     Returns:
@@ -2830,63 +1831,13 @@ def svd[
         ValueError: If the matrix holds a NaN or an infinity, or if the
             iteration does not converge.
     """
-    var m = view.nrows()
-    var n = view.ncols()
-
-    # Factor the tall orientation: A itself if m >= n, else A^H.
-    var tall = m >= n
-    var rows = m if tall else n
-    var cols = n if tall else m
-    var wr = List[Scalar[d]](length=rows * cols, fill=0)
-    var wi = List[Scalar[d]](length=rows * cols, fill=0)
-    for j in range(cols):
-        for i in range(rows):
-            if tall:
-                wr[j * rows + i] = view[i, j].re()
-                wi[j * rows + i] = view[i, j].im()
-            else:
-                wr[j * rows + i] = view[j, i].re()
-                wi[j * rows + i] = -view[j, i].im()
-    var ucols = rows if full_matrices else cols
-    var res = _svd_complex_core[d](wr, wi, rows, cols, full_matrices)
-    ref ubr = res[0]
-    ref ubi = res[1]
-    ref vbr = res[3]
-    ref vbi = res[4]
-
-    # tall: U = ub (m x ucols), Vh = conj(vb^T) (n x n).
-    # wide: U = vb (m x m), Vh = conj(ub^T) (ucols x n).
-    var nr = m
-    var nc = ucols if tall else m
-    var pr = n if tall else ucols
-    var pc = n
-    var u_data = List[Complex[d]](length=nr * nc, fill=Complex[d].zero())
-    var vh_data = List[Complex[d]](length=pr * pc, fill=Complex[d].zero())
-    for i in range(nr):
-        for j in range(nc):
-            if tall:
-                u_data[i * nc + j] = Complex[d](ubr[j * m + i], ubi[j * m + i])
-            else:
-                u_data[i * nc + j] = Complex[d](vbr[j * m + i], vbi[j * m + i])
-    for i in range(pr):
-        for j in range(pc):
-            if tall:
-                vh_data[i * pc + j] = Complex[d](
-                    vbr[i * n + j], -vbi[i * n + j]
-                )
-            else:
-                vh_data[i * pc + j] = Complex[d](
-                    ubr[i * n + j], -ubi[i * n + j]
-                )
-    return (
-        Matrix[Complex[d]](
-            buffer=u_data^, nrows=nr, ncols=nc, row_stride=nc, col_stride=1
-        ),
-        res[2].copy(),
-        Matrix[Complex[d]](
-            buffer=vh_data^, nrows=pr, ncols=pc, row_stride=pc, col_stride=1
-        ),
-    )
+    comptime factor = _svd[
+        parts=2, split=_split_complex[d], join=_join_complex[d]
+    ]
+    if a.nrows() >= a.ncols():
+        return factor(a, full_matrices)
+    var usv = factor(conj_transpose(a), full_matrices)
+    return (conj_transpose(usv[2]), usv[1].copy(), conj_transpose(usv[0]))
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -2899,29 +1850,10 @@ def svd[
 # faces itself.
 
 
-def _check_square_for_symmetry(nrows: Int, ncols: Int) raises:
-    """Raises unless the matrix is square.
-
-    Args:
-        nrows: The number of rows.
-        ncols: The number of columns.
-
-    Raises:
-        ValueError: If `nrows != ncols`.
-    """
-    if nrows != ncols:
-        raise ValueError(
-            function="issymmetric()",
-            message=String(
-                "Matrix must be square, got ", nrows, "x", ncols, "."
-            ),
-        )
-
-
 def issymmetric[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    view: MatrixView[Scalar[dtype], origin],
+    a: MatrixView[Scalar[dtype], _],
     *,
     atol: Float64 = 0,
     rtol: Float64 = 0,
@@ -2935,10 +1867,9 @@ def issymmetric[
 
     Parameters:
         dtype: The dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The square matrix or view to test.
+        a: The square matrix or view to test.
         atol: The absolute tolerance. Defaults to 0.
         rtol: The relative tolerance. Defaults to 0.
 
@@ -2948,18 +1879,18 @@ def issymmetric[
     Raises:
         ValueError: If the matrix is not square.
     """
-    _check_square_for_symmetry(view.nrows(), view.ncols())
+    _check_square(a, "issymmetric()")
     var exact = atol == 0 and rtol == 0
-    for i in range(view.nrows()):
-        for j in range(i + 1, view.ncols()):
-            var a = view[i, j]
-            var b = view[j, i]
-            if a == b:
+    for i in range(a.nrows()):
+        for j in range(i + 1, a.ncols()):
+            var x = a[i, j]
+            var y = a[j, i]
+            if x == y:
                 continue
             if exact:
                 return False
-            var fa = Float64(a)
-            var fb = Float64(b)
+            var fa = Float64(x)
+            var fb = Float64(y)
             # Written as `not (<=)` so that a NaN, for which `<=` is false,
             # fails the test rather than passing it.
             if not (abs(fa - fb) <= atol + rtol * abs(fb)):
@@ -2968,9 +1899,9 @@ def issymmetric[
 
 
 def issymmetric[
-    d: DType, origin: Origin, //
+    d: DType, //
 ](
-    view: MatrixView[Complex[d], origin],
+    a: MatrixView[Complex[d], _],
     *,
     atol: Float64 = 0,
     rtol: Float64 = 0,
@@ -2984,10 +1915,9 @@ def issymmetric[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The square matrix or view to test.
+        a: The square matrix or view to test.
         atol: The absolute tolerance. Defaults to 0.
         rtol: The relative tolerance. Defaults to 0.
 
@@ -2997,25 +1927,25 @@ def issymmetric[
     Raises:
         ValueError: If the matrix is not square.
     """
-    _check_square_for_symmetry(view.nrows(), view.ncols())
+    _check_square(a, "issymmetric()")
     var exact = atol == 0 and rtol == 0
-    for i in range(view.nrows()):
-        for j in range(i + 1, view.ncols()):
-            ref a = view[i, j]
-            ref b = view[j, i]
-            if a == b:
+    for i in range(a.nrows()):
+        for j in range(i + 1, a.ncols()):
+            ref x = a[i, j]
+            ref y = a[j, i]
+            if x == y:
                 continue
             if exact:
                 return False
-            var gap = Float64((a - b).norm())
-            if not (gap <= atol + rtol * Float64(b.norm())):
+            var gap = Float64((x - y).norm())
+            if not (gap <= atol + rtol * Float64(y.norm())):
                 return False
     return True
 
 
 def issymmetric[
-    T: Numeric & Comparable, origin: Origin, //
-](view: MatrixView[T, origin]) raises -> Bool:
+    T: Numeric & Comparable, //
+](a: MatrixView[T, _]) raises -> Bool:
     """Returns whether a square matrix of exact numbers equals its transpose.
 
     `BInt`, `Decimal` and `Dec128` carry no rounding error, so the test is
@@ -3023,10 +1953,9 @@ def issymmetric[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The square matrix or view to test.
+        a: The square matrix or view to test.
 
     Returns:
         True if every `a[i, j]` equals `a[j, i]`.
@@ -3034,10 +1963,10 @@ def issymmetric[
     Raises:
         ValueError: If the matrix is not square.
     """
-    _check_square_for_symmetry(view.nrows(), view.ncols())
-    for i in range(view.nrows()):
-        for j in range(i + 1, view.ncols()):
-            if view[i, j] != view[j, i]:
+    _check_square(a, "issymmetric()")
+    for i in range(a.nrows()):
+        for j in range(i + 1, a.ncols()):
+            if a[i, j] != a[j, i]:
                 return False
     return True
 
@@ -3050,14 +1979,8 @@ def issymmetric[
 # complex matrix is a real number, as in NumPy, and `_norm_scalar` serves both
 # `Scalar` and `Complex` elements, taking the measure as a parameter.
 #
-# The arbitrary-precision types get their own core, `_norm_numeric`, for the
-# same reason `det` has `_det_core`. A function written once for any element
-# type may only use what the type's trait promises: decimo's `Numeric`
-# promises `T.zero()` and `+`, which is all the sums need. But `Float64` and
-# the other `Scalar` types do not conform to `Numeric`, since Mojo's traits
-# are nominal and decimo cannot add a conformance to a stdlib type. So a core
-# written for `Numeric` refuses a `Scalar`, a core written for `Scalar`
-# refuses a `Decimal`, and the loop is written twice.
+# The arbitrary-precision types get their own core, `_norm_numeric`, whose result
+# is an element and not a `Scalar`.
 
 
 def _check_norm_ord(ord: String) raises:
@@ -3162,22 +2085,20 @@ def _norm_lanes(
 def _norm_scalar[
     T: Copyable & Deinitable,
     dtype: DType,
-    origin: Origin,
     //,
     size: def(T) thin -> Scalar[dtype],
     squared_size: def(T) thin -> Scalar[accumulator_dtype[dtype]()],
-](view: MatrixView[T, origin], ord: String) raises -> Scalar[dtype]:
+](a: MatrixView[T, _], ord: String) raises -> Scalar[dtype]:
     """Computes the norm named by `ord` when the result is a `Scalar`.
 
     Parameters:
         T: The element type: `Scalar[dtype]` or `Complex[dtype]`.
         dtype: The dtype of the result.
-        origin: The origin of the operand.
         size: Returns the absolute value or magnitude of an element.
         squared_size: Returns the square of `size`, widened before squaring.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         ord: The order, already checked by `_check_norm_ord`.
 
     Returns:
@@ -3189,13 +2110,18 @@ def _norm_scalar[
     """
     if ord == "fro":
         var acc = Scalar[accumulator_dtype[dtype]()](0)
-        for i in range(view.nrows()):
-            for j in range(view.ncols()):
-                acc += squared_size(view[i, j])
+        comptime if T == Scalar[dtype]:
+            acc = sum_squares(
+                rebind[MatrixView[Scalar[dtype], a.origin]](a), acc
+            )
+        else:
+            for i in range(a.nrows()):
+                for j in range(a.ncols()):
+                    acc += squared_size(a[i, j])
         return sqrt(acc).cast[dtype]()
 
     var over_columns, take_max, lanes, lane_len = _norm_lanes(
-        ord, view.nrows(), view.ncols()
+        ord, a.nrows(), a.ncols()
     )
     var best: Scalar[dtype] = 0
     for lane in range(lanes):
@@ -3203,7 +2129,7 @@ def _norm_scalar[
         for k in range(lane_len):
             var i = k if over_columns else lane
             var j = lane if over_columns else k
-            acc += size(view[i, j]).cast[accumulator_dtype[dtype]()]()
+            acc += size(a.unsafe_get(i, j)).cast[accumulator_dtype[dtype]()]()
         var s = acc.cast[dtype]()
         # A NaN wins, as in NumPy and in `max` and `min`. Every comparison with
         # a NaN is false, so `s != s` is what spots one, and once `best` is a
@@ -3216,16 +2142,15 @@ def _norm_scalar[
 
 
 def _norm_numeric[
-    T: Numeric & Comparable & Rootable, origin: Origin, //
-](view: MatrixView[T, origin], ord: String) raises -> T:
+    T: Numeric & Comparable & Rootable, //
+](a: MatrixView[T, _], ord: String) raises -> T:
     """Computes the norm named by `ord` over arbitrary-precision elements.
 
     Parameters:
         T: The element type.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         ord: The order, already checked by `_check_norm_ord`.
 
     Returns:
@@ -3237,13 +2162,13 @@ def _norm_numeric[
     """
     if ord == "fro":
         var acc = T.zero()
-        for i in range(view.nrows()):
-            for j in range(view.ncols()):
-                acc = acc + view[i, j] * view[i, j]
+        for i in range(a.nrows()):
+            for j in range(a.ncols()):
+                acc = acc + a[i, j] * a[i, j]
         return acc.sqrt()
 
     var over_columns, take_max, lanes, lane_len = _norm_lanes(
-        ord, view.nrows(), view.ncols()
+        ord, a.nrows(), a.ncols()
     )
     var best = T.zero()
     for lane in range(lanes):
@@ -3251,7 +2176,7 @@ def _norm_numeric[
         for k in range(lane_len):
             var i = k if over_columns else lane
             var j = lane if over_columns else k
-            ref x = view[i, j]
+            ref x = a[i, j]
             s = s - x if x < T.zero() else s + x
         if lane == 0 or (s > best if take_max else s < best):
             best = s^
@@ -3322,10 +2247,8 @@ def _square_complex[d: DType](z: Complex[d]) -> Scalar[accumulator_dtype[d]()]:
 
 
 def norm[
-    dtype: DType, origin: Origin, //
-](
-    view: MatrixView[Scalar[dtype], origin], ord: String = "fro"
-) raises -> Scalar[dtype]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _], ord: String = "fro") raises -> Scalar[dtype]:
     """Computes a matrix norm.
 
     `ord` names the norm, as NumPy's `numpy.linalg.norm` does for a 2-D array,
@@ -3351,10 +2274,9 @@ def norm[
 
     Parameters:
         dtype: The dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         ord: The norm to compute.
 
     Returns:
@@ -3377,24 +2299,24 @@ def norm[
                 + ord
                 + "' needs a floating-point element type: an integer square"
                 " root truncates. Convert first, e.g."
-                " `m.astype[Float64]()`.",
+                " `a.astype[Float64]()`.",
             )
     else:
         if ord in ("2", "-2", "nuc"):
-            for i in range(view.nrows()):
-                for j in range(view.ncols()):
-                    if view[i, j] != view[i, j]:
-                        return view[i, j]
-            var usv = svd(view, full_matrices=False)
+            for i in range(a.nrows()):
+                for j in range(a.ncols()):
+                    if a[i, j] != a[i, j]:
+                        return a[i, j]
+            var usv = svd(a, full_matrices=False)
             return _norm_singular[dtype](usv[1], ord)
     return _norm_scalar[
         size=_abs_scalar[dtype], squared_size=_square_scalar[dtype]
-    ](view, ord)
+    ](a, ord)
 
 
 def norm[
-    T: Numeric & Comparable & Rootable, origin: Origin, //
-](view: MatrixView[T, origin], ord: String = "fro") raises -> T:
+    T: Numeric & Comparable & Rootable, //
+](a: MatrixView[T, _], ord: String = "fro") raises -> T:
     """Computes a matrix norm over arbitrary-precision elements.
 
     `ord` is as in the floating-point overload. The "1", "-1", "inf" and
@@ -3403,10 +2325,9 @@ def norm[
 
     Parameters:
         T: The type of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         ord: The norm to compute.
 
     Returns:
@@ -3438,14 +2359,12 @@ def norm[
                     " truncates. Build the matrix over `Decimal` instead."
                 ),
             )
-    return _norm_numeric(view, ord)
+    return _norm_numeric(a, ord)
 
 
 def norm[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin], ord: String = "fro") raises -> Scalar[
-    d
-]:
+    d: DType, //
+](a: MatrixView[Complex[d], _], ord: String = "fro") raises -> Scalar[d]:
     """Computes a matrix norm over complex elements.
 
     `ord` is as in the floating-point overload, with the magnitude of each
@@ -3453,10 +2372,9 @@ def norm[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         ord: The norm to compute.
 
     Returns:
@@ -3470,15 +2388,15 @@ def norm[
     """
     _check_norm_ord(ord)
     if ord in ("2", "-2", "nuc"):
-        for i in range(view.nrows()):
-            for j in range(view.ncols()):
-                var size = _abs_complex[d](view[i, j])
+        for i in range(a.nrows()):
+            for j in range(a.ncols()):
+                var size = _abs_complex[d](a[i, j])
                 if size != size:
                     return size
-        var usv = svd(view, full_matrices=False)
+        var usv = svd(a, full_matrices=False)
         return _norm_singular[d](usv[1], ord)
     return _norm_scalar[size=_abs_complex[d], squared_size=_square_complex[d]](
-        view, ord
+        a, ord
     )
 
 
@@ -3539,8 +2457,8 @@ def _cond_from_singular[
 
 
 def cond[
-    dtype: DType, origin: Origin, //
-](view: MatrixView[Scalar[dtype], origin]) raises -> Scalar[dtype]:
+    dtype: DType, //
+](a: MatrixView[Scalar[dtype], _]) raises -> Scalar[dtype]:
     """Computes the condition number of a matrix in the 2-norm.
 
     This is the largest singular value over the smallest, as
@@ -3557,10 +2475,9 @@ def cond[
 
     Parameters:
         dtype: The dtype of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
 
     Returns:
         The condition number, of the same type as the elements.
@@ -3571,29 +2488,26 @@ def cond[
     """
     comptime assert dtype.is_floating_point(), (
         "cond needs a floating-point element type: it calls svd. Convert"
-        " first, e.g. `m.astype[Float64]()`."
+        " first, e.g. `a.astype[Float64]()`."
     )
-    for i in range(view.nrows()):
-        for j in range(view.ncols()):
-            if view[i, j] != view[i, j]:
-                return view[i, j]
-    var usv = svd(view, full_matrices=False)
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            if a[i, j] != a[i, j]:
+                return a[i, j]
+    var usv = svd(a, full_matrices=False)
     return _cond_from_singular[dtype](usv[1])
 
 
-def cond[
-    d: DType, origin: Origin, //
-](view: MatrixView[Complex[d], origin]) raises -> Scalar[d]:
+def cond[d: DType, //](a: MatrixView[Complex[d], _]) raises -> Scalar[d]:
     """Computes the condition number of a complex matrix in the 2-norm.
 
     It is defined as in the floating-point overload and is a real number.
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
 
     Returns:
         The condition number, a real number of the component dtype.
@@ -3602,12 +2516,12 @@ def cond[
         ValueError: If the matrix is empty or holds an infinity, or if `svd`
             does not converge.
     """
-    for i in range(view.nrows()):
-        for j in range(view.ncols()):
-            var size = _abs_complex[d](view[i, j])
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            var size = _abs_complex[d](a[i, j])
             if size != size:
                 return size
-    var usv = svd(view, full_matrices=False)
+    var usv = svd(a, full_matrices=False)
     return _cond_from_singular[d](usv[1])
 
 
@@ -3651,9 +2565,9 @@ def _rank_from_singular[
 
 
 def matrix_rank[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    view: MatrixView[Scalar[dtype], origin],
+    a: MatrixView[Scalar[dtype], _],
     *,
     tol: Optional[Scalar[dtype]] = None,
 ) raises -> Int:
@@ -3669,10 +2583,9 @@ def matrix_rank[
 
     Parameters:
         dtype: The dtype of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         tol: The threshold below which a singular value counts as zero.
 
     Returns:
@@ -3684,18 +2597,16 @@ def matrix_rank[
     """
     comptime assert dtype.is_floating_point(), (
         "matrix_rank needs a floating-point element type: it calls svd."
-        " Convert first, e.g. `m.astype[Float64]()`."
+        " Convert first, e.g. `a.astype[Float64]()`."
     )
-    var usv = svd(view, full_matrices=False)
-    return _rank_from_singular[dtype](
-        usv[1], tol, max(view.nrows(), view.ncols())
-    )
+    var usv = svd(a, full_matrices=False)
+    return _rank_from_singular[dtype](usv[1], tol, max(a.nrows(), a.ncols()))
 
 
 def matrix_rank[
-    d: DType, origin: Origin, //
+    d: DType, //
 ](
-    view: MatrixView[Complex[d], origin],
+    a: MatrixView[Complex[d], _],
     *,
     tol: Optional[Scalar[d]] = None,
 ) raises -> Int:
@@ -3705,10 +2616,9 @@ def matrix_rank[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The matrix or view to measure.
+        a: The matrix or view to measure.
         tol: The threshold below which a singular value counts as zero.
 
     Returns:
@@ -3718,8 +2628,8 @@ def matrix_rank[
         ValueError: If the matrix holds a NaN or an infinity, or if `svd`
             does not converge.
     """
-    var usv = svd(view, full_matrices=False)
-    return _rank_from_singular[d](usv[1], tol, max(view.nrows(), view.ncols()))
+    var usv = svd(a, full_matrices=False)
+    return _rank_from_singular[d](usv[1], tol, max(a.nrows(), a.ncols()))
 
 
 def _pinv_cutoff[
@@ -3752,9 +2662,9 @@ def _pinv_cutoff[
 
 
 def pinv[
-    dtype: DType, origin: Origin, //
+    dtype: DType, //
 ](
-    view: MatrixView[Scalar[dtype], origin],
+    a: MatrixView[Scalar[dtype], _],
     *,
     rcond: Optional[Scalar[dtype]] = None,
 ) raises -> Matrix[Scalar[dtype]]:
@@ -3773,10 +2683,9 @@ def pinv[
 
     Parameters:
         dtype: The dtype of the matrix elements. Must be floating-point.
-        origin: The origin of the operand.
 
     Args:
-        view: The `m x n` matrix or view to invert.
+        a: The `m x n` matrix or view to invert.
         rcond: The cutoff for small singular values, relative to the
             largest.
 
@@ -3789,11 +2698,11 @@ def pinv[
     """
     comptime assert dtype.is_floating_point(), (
         "pinv needs a floating-point element type: it calls svd. Convert"
-        " first, e.g. `m.astype[Float64]()`."
+        " first, e.g. `a.astype[Float64]()`."
     )
-    var m = view.nrows()
-    var n = view.ncols()
-    var usv = svd(view, full_matrices=False)
+    var m = a.nrows()
+    var n = a.ncols()
+    var usv = svd(a, full_matrices=False)
     ref u = usv[0]
     ref singular = usv[1]
     ref vh = usv[2]
@@ -3806,15 +2715,13 @@ def pinv[
                 var scaled = vh[k, i] * reciprocal
                 for j in range(m):
                     data[i * m + j] += scaled * u[j, k]
-    return Matrix[Scalar[dtype]](
-        buffer=data^, nrows=n, ncols=m, row_stride=m, col_stride=1
-    )
+    return Matrix[Scalar[dtype]](data^, n, m)
 
 
 def pinv[
-    d: DType, origin: Origin, //
+    d: DType, //
 ](
-    view: MatrixView[Complex[d], origin],
+    a: MatrixView[Complex[d], _],
     *,
     rcond: Optional[Scalar[d]] = None,
 ) raises -> Matrix[Complex[d]]:
@@ -3825,10 +2732,9 @@ def pinv[
 
     Parameters:
         d: The component dtype of the matrix elements.
-        origin: The origin of the operand.
 
     Args:
-        view: The `m x n` matrix or view to invert.
+        a: The `m x n` matrix or view to invert.
         rcond: The cutoff for small singular values, relative to the
             largest.
 
@@ -3839,9 +2745,9 @@ def pinv[
         ValueError: If the matrix holds a NaN or an infinity, or if `svd`
             does not converge.
     """
-    var m = view.nrows()
-    var n = view.ncols()
-    var usv = svd(view, full_matrices=False)
+    var m = a.nrows()
+    var n = a.ncols()
+    var usv = svd(a, full_matrices=False)
     ref u = usv[0]
     ref singular = usv[1]
     ref vh = usv[2]
@@ -3854,6 +2760,4 @@ def pinv[
                 var scaled = vh[k, i].conj() * reciprocal
                 for j in range(m):
                     data[i * m + j] = data[i * m + j] + scaled * u[j, k].conj()
-    return Matrix[Complex[d]](
-        buffer=data^, nrows=n, ncols=m, row_stride=m, col_stride=1
-    )
+    return Matrix[Complex[d]](data^, n, m)

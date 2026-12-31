@@ -1,27 +1,11 @@
-"""An element type that has a conjugate.
+"""Element types that have a conjugate, and those with a magnitude but no order.
 
-The axis `conj_transpose` dispatches on. Conjugation is the identity on a real
-number, so the useful question is not "what is the conjugate of this element"
---- every element type can answer that --- but "does this element type have a
-conjugate that is not itself". Only a type that says yes needs the extra pass.
+`conj_transpose` and the statistics conjugate an element whose type conforms to
+this trait, and leave any other element as it is, since a real number is its own
+conjugate.
 
-Two things follow from Mojo's nominal conformance, and both are why this trait
-is shaped the way it is.
-
-It cannot be a requirement on all element types. `Float64` and `BigInt` belong
-to the stdlib and to decimo, so Linamo can never declare conformance for them,
-and a `Conjugable` bound on `conj_transpose` would exclude exactly the element
-types the library is built around. So the trait marks the *smaller* set --- the
-types that do conjugate --- and the routine's other overload takes everything
-else through `where not conforms_to(T, Conjugable)`.
-
-That negation is also what keeps the two overloads disjoint, which they have to
-be. Both take a `MatrixView`, and a `Matrix` argument converts implicitly, so
-if the bounds overlapped every call from a `Matrix` would need one implicit
-conversion on each candidate and the compiler would rank neither above the
-other. Every other pair of overloads in this library is disjoint by accident of
-what conforms to what --- no scalar is `decimo.Numeric`, no complex number is
-`Comparable`. This pair is disjoint by construction.
+Neither trait is a requirement on every element type: `Float64` and `BigInt`
+belong to other packages, so Linamo cannot declare a conformance for them.
 """
 
 
@@ -29,8 +13,7 @@ trait Conjugable(Copyable, Deinitable):
     """An element type whose conjugate differs from itself.
 
     Conform a type to this and `conj_transpose` conjugates it; leave it
-    unconformed and `conj_transpose` is the plain transpose. Only types Linamo
-    owns can conform, which is the whole population that needs to.
+    unconformed and `conj_transpose` is the plain transpose.
     """
 
     def conj(self) -> Self:
@@ -38,5 +21,26 @@ trait Conjugable(Copyable, Deinitable):
 
         Returns:
             The conjugate.
+        """
+        ...
+
+
+trait HasMagnitude(Copyable, Deinitable):
+    """An element type that has a magnitude but no order.
+
+    Elimination chooses its pivot by `larger_than` for such a type.
+    """
+
+    def larger_than(self, other: Self) -> Bool:
+        """Returns whether this value has the larger magnitude.
+
+        Any measure within a constant factor of the magnitude will do. A NaN
+        should count as larger, so that it reaches the result.
+
+        Args:
+            other: The value to compare with.
+
+        Returns:
+            True if `|self| > |other|`.
         """
         ...

@@ -7,6 +7,7 @@ corresponding test_*_numpy.mojo files.
 """
 
 import std.testing as testing
+import linamo as la
 from linamo.routines.numpy_interop import from_numpy, to_numpy
 from std.python import Python
 
@@ -92,6 +93,21 @@ def test_to_numpy_round_trip() raises:
     testing.assert_true(
         Bool(np.array_equal(np_arr, np_back)),
         msg="Round-trip should preserve data",
+    )
+
+
+def test_to_numpy_of_a_view() raises:
+    """A view that starts inside its matrix is exported with its own shape."""
+    var a = la.matrix[Float64](
+        [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+    )
+    var block = a[1:3, 0:2]
+    la.assert_matrices_equal(
+        la.from_numpy[Float64](la.to_numpy(block)), block.to_matrix()
+    )
+    var rows = a[1:3, :]
+    la.assert_matrices_equal(
+        la.from_numpy[Float64](la.to_numpy(rows)), rows.to_matrix()
     )
 
 

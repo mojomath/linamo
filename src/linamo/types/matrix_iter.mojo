@@ -17,15 +17,9 @@ struct MatrixAxisIter[
     """Walks a matrix one row (`axis=0`) or one column (`axis=1`) at a time.
 
     Each step yields a `MatrixView` onto the parent buffer rather than a copy,
-    so a full pass allocates nothing. The views inherit the parent's `origin`,
-    which means iterating a mutable matrix yields writable rows and iterating
-    an immutable one yields read-only rows -- the borrow checker decides, not a
-    runtime flag.
-
-    The iterator is parameterised on `axis` and `forward` rather than hardwired
-    to forward row order, because that is the traversal `apply_along_axis` will
-    need once the reduction routines land. `__iter__` and `__reversed__` are
-    just the four corners of this one struct.
+    so a full pass allocates nothing. The views have the iterator's `origin`:
+    `rows()`, `cols()` and a plain `for` loop give a read-only one, and
+    `rows_mut()` and `cols_mut()` one that is as writable as the matrix.
 
     Parameters:
         mut: Whether the underlying reference is mutable.
