@@ -751,6 +751,17 @@ struct Matrix[Element: Copyable & Deinitable](
         """
         return linamo.routines.linalg.transpose(self)
 
+    def T(self) raises Never -> Matrix[Self.Element]:
+        """Returns the transpose of this matrix; short for `transpose()`.
+
+        The result is a new matrix, not a view. Complex elements are not
+        conjugated.
+
+        Returns:
+            A new matrix with the rows and columns exchanged.
+        """
+        return self.transpose()
+
     def conj_transpose(self) raises Never -> Matrix[Self.Element]:
         """Returns the conjugate transpose of this matrix.
 

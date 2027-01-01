@@ -455,7 +455,7 @@ var centered = A - la.broadcast_to(la.mean(A, 0), A.nrows(), A.ncols())
 
 Mojo does not convert an `Int` to a `Float64` by itself, and `nrows()` is an `Int`. Thus, write `A / Float64(A.nrows())`.
 
-The operators and `mul`, `div`, `pow`, `transpose`, `conj_transpose`, `astype`, `copy` and `to_matrix` are methods. Everything else, such as `sum`, `reshape` or `inv`, is a routine: `la.sum(A)`.
+The operators and `mul`, `div`, `pow`, `transpose`, `T`, `conj_transpose`, `astype`, `copy` and `to_matrix` are methods. `A.T()` is short for `A.transpose()`, as in `A.T() @ A`. Unlike NumPy's `A.T`, it takes parentheses and returns a new matrix, not a view. Everything else, such as `sum`, `reshape` or `inv`, is a routine: `la.sum(A)`.
 
 ### Element-wise product, quotient and power
 
@@ -1124,7 +1124,7 @@ A slice with a step, or a block of a larger matrix, is usually neither C- nor F-
 | `reorder_layout(a)`                   | yes     | a copy in the opposite layout                                       |
 | `broadcast_to(a, nrows, ncols)`       | no      | size-1 dimensions stretched by zero strides                         |
 | `astype[target](a)`                   | yes     | a C-contiguous copy cast to `target`                                |
-| `transpose(a)`                        | yes     | a new matrix with the axes exchanged                                |
+| `transpose(a)`                        | yes     | a new matrix with the axes exchanged; also `a.T()`                  |
 
 ```mojo
 var A = la.matrix[Float64]([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -1426,7 +1426,7 @@ Mojo's messages about origins and overloads can be long. The following table lis
 | `aliasing values passed immutably to 'a' argument and constructed as a result` | `A = f(A[:, :])` with a function of yours that does not raise. | Declare `f` as `raises Never`. |
 | `cannot be implicitly copied` | `var B = A`, or a matrix taken out of a tuple or a list. | `A.copy()` to copy it, `A^` to move it. Unpack a tuple, as in `var Q, R = la.qr(A)`. |
 | `cannot be converted from 'Int' to 'Float64'` | An `Int`, such as `A.nrows()`, beside floating-point numbers. | `Float64(n)` |
-| `value has no attribute 'T'` | `A.T` | `A.transpose()` |
+| `member method closures are not supported; add '()' to call 'T'` or `cannot be converted from unknown overload` | `A.T` without parentheses, as in `A.T @ A` or `A @ A.T`. | `A.T()` |
 | `the SIMD type must be floating point` | A fraction beside an integer matrix, as in `K * 2.0`, `1.0 / n` with an `Int`, or `isclose` on integers. | `K.astype[Float64]() * 2.0`, `1.0 / Float64(n)` |
 | `` `/` does not take integers `` | `/`, `/=` or `div` on an integer matrix. | `A // 2`, or `A.astype[Float64]() / 2.0` |
 | `This routine divides, and integer division truncates` | `inv`, `solve`, `det` and similar on integers. | `la.inv(A.astype[Float64]())` |

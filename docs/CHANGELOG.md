@@ -2,6 +2,12 @@
 
 This is a list of changes for the Linamo package.
 
+## Unreleased
+
+### ⭐️ New
+
+1. **`A.T()`** is short for `A.transpose()`, on matrices and views. It returns a new matrix and does not conjugate complex elements.
+
 ## 20270101 (v0.5.0)
 
 Linamo v0.5.0 fixes wrong results in elimination, sums and conversions, gives matrices and views the same interface, and makes the decompositions, solvers and reductions several times faster. It adds `cond`, `matrix_rank`, `pinv` and the element type `la.Rational`, and needs Mojo v1.3.0, as v0.4.0 does. If your `pixi.toml` has `linamo = ">=0.4.0,<0.5"`, run `pixi upgrade linamo` to get this release, which raises it to `">=0.5.0,<0.6"`.

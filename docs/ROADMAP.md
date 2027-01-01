@@ -59,7 +59,7 @@ Last reviewed: **2027-01-01**
 
 | Item                                    | Module                   | stamojo use                         | Status |
 | --------------------------------------- | ------------------------ | ----------------------------------- | ------ |
-| `transpose()` / `.T` property           | `routines/linalg.mojo`   | Design matrices, X^T X              | ✓      |
+| `transpose()` / `.T()`                  | `routines/linalg.mojo`   | Design matrices, X^T X              | ✓      |
 | `eye()` / `identity()`                  | `routines/creation.mojo` | Ridge regression, regularization    | ✓      |
 | `diag()` (extract / construct diagonal) | `routines/creation.mojo` | Variance extraction from cov matrix | ✓      |
 | `trace()`                               | `routines/linalg.mojo`   | Matrix diagnostics                  | ✓      |
@@ -1380,3 +1380,4 @@ call site keeps it.
 |            | results, one interface for matrices and views, faster         |
 |            | eliminations, decompositions and reductions, `cond`,          |
 |            | `matrix_rank`, `pinv` and `la.Rational`.                      |
+| 2027-01-02 | `A.T()` is short for `A.transpose()`, on matrices and views.  |
