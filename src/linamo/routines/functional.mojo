@@ -21,12 +21,11 @@ walks columns - `MatrixAxisIter` axis `1`. The inversion happens once, in
 `apply_along_axis` and `lane_view`, and nothing above this module sees it.
 """
 
-from std.sys import simd_width_of
-
 from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_iter import MatrixAxisIter
 from linamo.types.matrix_view import MatrixView
+from linamo.utils.element import native_width
 
 
 def check_same_shape(a: MatrixView, b: MatrixView) raises:
@@ -167,7 +166,7 @@ def fold_simd[
     """
     var acc = identity
     if v.is_row_contiguous() or v.is_col_contiguous():
-        comptime w = 4 * simd_width_of[dtype]()
+        comptime w = 4 * native_width[dtype]()
         var by_rows = v.is_row_contiguous()
         var lanes = v.nrows() if by_rows else v.ncols()
         var length = v.ncols() if by_rows else v.nrows()
@@ -239,7 +238,7 @@ def fold_axis[
 
     var result = List[Scalar[acc_dtype]](length=a.ncols(), fill=identity)
     var acc = result.unsafe_ptr()
-    comptime native = simd_width_of[dtype]()
+    comptime native = native_width[dtype]()
     for i in range(a.nrows()):
         var row = a._data.unsafe_ptr().unsafe_offset(
             a.offset() + i * a.row_stride()
@@ -272,7 +271,7 @@ def sum_squares[
                 var x = v[i, j].cast[acc_dtype]() - center
                 acc += x * x
         return acc
-    comptime w = 4 * simd_width_of[dtype]()
+    comptime w = 4 * native_width[dtype]()
     var by_rows = v.is_row_contiguous()
     var lanes = v.nrows() if by_rows else v.ncols()
     var length = v.ncols() if by_rows else v.nrows()

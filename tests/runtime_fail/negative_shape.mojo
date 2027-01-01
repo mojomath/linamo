@@ -1,6 +1,6 @@
 """A negative size is refused before anything is allocated."""
 
-# EXPECT: Assert Error: `Matrix` layout overruns its buffer
+# EXPECT: Assert Error: A shape cannot be negative
 
 import linamo as la
 

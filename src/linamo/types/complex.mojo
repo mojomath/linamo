@@ -7,7 +7,7 @@ from std.complex import ComplexScalar
 
 from decimo import Numeric, Parsable, Rootable
 
-from linamo.errors import ValueError
+from linamo.errors import ZeroDivisionError
 from linamo.traits.conjugable import Conjugable, HasMagnitude
 
 
@@ -242,7 +242,7 @@ struct Complex[d: DType](
             The quotient.
 
         Raises:
-            ValueError: If `other` is zero.
+            ZeroDivisionError: If `other` is zero.
         """
         # [Mojo Miji]
         # The stdlib divides by `squared_norm()` without checking it, which
@@ -252,7 +252,7 @@ struct Complex[d: DType](
         var re = other._value.re
         var im = other._value.im
         if re == 0 and im == 0:
-            raise ValueError(
+            raise ZeroDivisionError(
                 function="Complex.__truediv__()",
                 message="Division by zero.",
             )

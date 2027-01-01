@@ -19,9 +19,11 @@ check() {
         return 1
     fi
     # The program itself may hold one error only, or an unrelated mistake could
-    # hide behind the expected message.
+    # hide behind the expected message. One that has to run may hold none.
+    local errors=0
+    [[ $f == */compile_fail/* ]] && errors=1
     if ! grep -qF "$expected" <<< "$output" ||
-        [[ $f == */compile_fail/* && $(grep -cE '\.mojo:[0-9]+:[0-9]+: error:' <<< "$output") -ne 1 ]]; then
+        [[ $(grep -cE '\.mojo:[0-9]+:[0-9]+: error:' <<< "$output") -ne $errors ]]; then
         echo "FAIL  $f did not fail with this error alone: $expected"
         echo "$output"
         return 1

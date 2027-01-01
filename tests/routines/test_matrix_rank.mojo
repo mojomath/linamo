@@ -103,7 +103,7 @@ def test_matrix_rank_float32() raises:
     var a = la.matrix[Float32]([[1.0, 2.0], [2.0, 4.0]])
     testing.assert_equal(matrix_rank(a), 1)
     var b = la.matrix[Float32]([[1.0, 2.0], [3.0, 4.0]])
-    testing.assert_equal(matrix_rank(b, tol=Float32(1.0)), 1)
+    testing.assert_equal(matrix_rank(b, tol=1.0), 1)
 
 
 def test_matrix_rank_complex() raises:

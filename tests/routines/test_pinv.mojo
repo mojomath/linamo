@@ -89,7 +89,7 @@ def test_pinv_rcond() raises:
     var a = la.matrix[Float64]([[2.0, 0.0], [0.0, 1e-3]])
     assert_matrices_close(pinv(a), la.matrix[Float64]([[0.5, 0.0], [0.0, 1e3]]))
     assert_matrices_close(
-        pinv(a, rcond=1e-2), la.matrix[Float64]([[0.5, 0.0], [0.0, 0.0]])
+        pinv(a, rtol=1e-2), la.matrix[Float64]([[0.5, 0.0], [0.0, 0.0]])
     )
 
 
@@ -162,10 +162,10 @@ def test_pinv_rcond_is_relative_to_the_largest_singular_value() raises:
     """Test that the cutoff is `rcond * S[0]`, not `rcond` itself."""
     var a = la.matrix[Float64]([[100.0, 0.0], [0.0, 1.0]])
     assert_matrices_close(
-        pinv(a, rcond=0.05), la.matrix[Float64]([[0.01, 0.0], [0.0, 0.0]])
+        pinv(a, rtol=0.05), la.matrix[Float64]([[0.01, 0.0], [0.0, 0.0]])
     )
     assert_matrices_close(
-        pinv(a, rcond=0.005), la.matrix[Float64]([[0.01, 0.0], [0.0, 1.0]])
+        pinv(a, rtol=0.005), la.matrix[Float64]([[0.01, 0.0], [0.0, 1.0]])
     )
 
 
@@ -231,7 +231,7 @@ def test_pinv_complex_rcond() raises:
     var kept = pinv(c)
     testing.assert_almost_equal(kept[1, 1].re(), 1.0)
     testing.assert_almost_equal(kept[0, 0].im(), -0.01)
-    var dropped = pinv(c, rcond=0.05)
+    var dropped = pinv(c, rtol=0.05)
     testing.assert_equal(dropped[1, 1].re(), 0.0)
     testing.assert_almost_equal(dropped[0, 0].im(), -0.01)
 

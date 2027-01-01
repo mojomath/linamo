@@ -56,6 +56,8 @@ jobs:
 
       - uses: prefix-dev/setup-pixi@v0.10.2
         with:
+          # The build backend needs a pixi that is neither too old nor too new.
+          pixi-version: v0.87.0
           run-install: false
 
       - name: Check the tag against the library version

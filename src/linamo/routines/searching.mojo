@@ -62,13 +62,14 @@ def _arg_axis[
     //,
     want_max: Bool,
 ](a: MatrixView[T, origin], axis: Int) raises -> Matrix[Scalar[DType.int64]]:
-    """Returns shared body of the axis forms of `argmin` and `argmax`."""
+    """The shared body of the axis forms of `argmin` and `argmax`."""
+    comptime function = "argmax()" if want_max else "argmin()"
     if a.size() == 0:
         raise ValueError(
-            function="argmin/argmax(a, axis)",
+            function=function,
             message="Cannot reduce an empty matrix.",
         )
-    check_axis(axis, "argmin/argmax(a, axis)")
+    check_axis(axis, function)
     var positions = List[Int64](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         positions.append(
@@ -98,7 +99,7 @@ def argmin[
     """
     if a.size() == 0:
         raise ValueError(
-            function="argmin(a)", message="Cannot search an empty matrix."
+            function="argmin()", message="Cannot search an empty matrix."
         )
     return _arg_extreme[want_max=False](a)
 
@@ -148,7 +149,7 @@ def argmax[
     """
     if a.size() == 0:
         raise ValueError(
-            function="argmax(a)", message="Cannot search an empty matrix."
+            function="argmax()", message="Cannot search an empty matrix."
         )
     return _arg_extreme[want_max=True](a)
 

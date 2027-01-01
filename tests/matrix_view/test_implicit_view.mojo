@@ -148,7 +148,7 @@ def test_arithmetic_operators_accept_all_four_combinations() raises:
         b.view().div(a),
         b.view().div(a.view()),
     ]:
-        testing.assert_equal(c[0, 0], 10.0)
+        testing.assert_equal(c[1, 1], 10.0)
     for c in [a @ b, a @ b.view(), a.view() @ b, a.view() @ b.view()]:
         testing.assert_equal(c[0, 0], 70.0)
     for c in [a * b, a * b.view(), a.view() * b, a.view() * b.view()]:
@@ -165,12 +165,12 @@ def test_floordiv_mod_pow_operators_accept_all_four_combinations() raises:
     for c in [b % a, b % a.view(), b.view() % a, b.view() % a.view()]:
         testing.assert_equal(c[0, 0], 1.0)
     for c in [
-        a.pow(a),
-        a.pow(a.view()),
-        a.view().pow(a),
-        a.view().pow(a.view()),
+        a.pow(b),
+        a.pow(b.view()),
+        a.view().pow(b),
+        a.view().pow(b.view()),
     ]:
-        testing.assert_equal(c[0, 0], 4.0)
+        testing.assert_equal(c[0, 0], 128.0)
 
 
 def test_comparison_operators_accept_all_four_combinations() raises:

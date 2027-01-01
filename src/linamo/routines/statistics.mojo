@@ -14,7 +14,7 @@ both cases, as NumPy's `keepdims=True` would - this library has no 1-D type to
 degrade to, and a `1 x n` result composes with everything else here.
 """
 
-from std.math import sqrt
+from std.math import isfinite, sqrt
 
 from decimo import BigInt, Numeric, Rootable
 
@@ -29,6 +29,7 @@ from linamo.routines.functional import (
     lanes_to_matrix,
     sum_squares,
 )
+from linamo.routines.linalg import _power_of_two_below
 from linamo.traits.conjugable import Conjugable
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
@@ -40,6 +41,12 @@ def _add_op[
     dtype: DType, w: Int
 ](a: SIMD[dtype, w], b: SIMD[dtype, w]) -> SIMD[dtype, w]:
     return a + b
+
+
+comptime _NO_MASK = (
+    "`sum` does not take a mask. To count the true elements, write"
+    " `la.sum(mask.astype[Int64]())`."
+)
 
 
 def _sum_wide[
@@ -64,6 +71,7 @@ def sum[
     Returns:
         The sum of all elements, or zero if the operand is empty.
     """
+    comptime assert dtype != DType.bool, _NO_MASK
     return _sum_wide[accumulator_dtype[dtype]()](a).cast[dtype]()
 
 
@@ -145,7 +153,8 @@ def sum[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "sum(a, axis)")
+    comptime assert dtype != DType.bool, _NO_MASK
+    check_axis(axis, "sum()")
     comptime wide = accumulator_dtype[dtype]()
     return lanes_to_matrix[dtype](
         fold_axis[func=_add_op[wide, ...]](a, axis, Scalar[wide](0)), axis
@@ -168,7 +177,7 @@ def sum[
     Raises:
         ValueError: If `axis` is not 0 or 1.
     """
-    check_axis(axis, "sum(a, axis)")
+    check_axis(axis, "sum()")
     var sums = List[T]()
     for k in range(lane_count(a, axis)):
         sums.append(sum(lane_view(a, axis, k)))
@@ -184,7 +193,7 @@ def sum[
 
 def cumsum[
     dtype: DType, origin: Origin[mut=False], //
-](a: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
     """Returns the running sum over every element, in row-major order.
 
     Mirrors NumPy's `cumsum` with no axis: the matrix is read as if flattened
@@ -234,7 +243,7 @@ def cumsum[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "cumsum(a, axis)")
+    check_axis(axis, "cumsum()")
 
     var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
 
@@ -340,35 +349,39 @@ def _mean[dtype: DType, //](v: MatrixView[Scalar[dtype], _]) raises -> Float64:
 
 
 def _mean[T: Numeric, //](v: MatrixView[T, _]) raises -> T:
-    # Neither the sum nor the count need fit in a half-precision number.
-    comptime if T == Complex[DType.float16]:
-        comptime Half = Complex[DType.float16]
-        var wide = _cast_complex[DType.float64](
-            rebind[MatrixView[Half, v.origin]](v)
-        )
-        var m = _mean(wide.view())
-        return rebind[T](
-            Half(m.re().cast[DType.float16](), m.im().cast[DType.float16]())
-        ).copy()
+    # Neither the sum nor the count need fit in a narrow type.
+    comptime for d in [DType.float16, DType.float32]:
+        comptime if T == Complex[d]:
+            var wide = _cast_complex[DType.float64](
+                rebind[MatrixView[Complex[d], v.origin]](v)
+            )
+            var m = _mean(wide.view())
+            return rebind[T](
+                Complex[d](m.re().cast[d](), m.im().cast[d]())
+            ).copy()
     return sum(v.as_imm()) / _from_count[T](_count(v))
 
 
 def _variance[
     dtype: DType, //
-](v: MatrixView[Scalar[dtype], _], ddof: Int) raises -> Float64:
-    _check_dof("variance()", v.size(), ddof)
+](
+    v: MatrixView[Scalar[dtype], _], ddof: Int, function: String = "variance()"
+) raises -> Float64:
+    _check_dof(function, v.size(), ddof)
     return sum_squares(v, _mean(v)) / Float64(v.size() - ddof)
 
 
-def _variance[T: Numeric, //](v: MatrixView[T, _], ddof: Int) raises -> T:
-    _check_dof("variance()", v.size(), ddof)
-    comptime if T == Complex[DType.float16]:
-        comptime Half = Complex[DType.float16]
-        var wide = _cast_complex[DType.float64](
-            rebind[MatrixView[Half, v.origin]](v)
-        )
-        var s = _variance(wide.view(), ddof)
-        return rebind[T](Half(s.re().cast[DType.float16]())).copy()
+def _variance[
+    T: Numeric, //
+](v: MatrixView[T, _], ddof: Int, function: String = "variance()") raises -> T:
+    _check_dof(function, v.size(), ddof)
+    comptime for d in [DType.float16, DType.float32]:
+        comptime if T == Complex[d]:
+            var wide = _cast_complex[DType.float64](
+                rebind[MatrixView[Complex[d], v.origin]](v)
+            )
+            var s = _variance(wide.view(), ddof)
+            return rebind[T](Complex[d](s.re().cast[d]())).copy()
     var mu = _mean(v)
     var squares = List[T](capacity=v.size())
     for i in range(v.nrows()):
@@ -376,6 +389,26 @@ def _variance[T: Numeric, //](v: MatrixView[T, _], ddof: Int) raises -> T:
             var dev = v[i, j] - mu
             squares.append(_mul_conj(dev, dev))
     return sum(lanes_to_matrix(squares^, 0)) / _from_count[T](v.size() - ddof)
+
+
+def _stddev[
+    dtype: DType, //
+](v: MatrixView[Scalar[dtype], _], ddof: Int) raises -> Scalar[dtype]:
+    return Scalar[dtype](sqrt(_variance(v, ddof, "stddev()")))
+
+
+def _stddev[
+    T: Numeric & Rootable, //
+](v: MatrixView[T, _], ddof: Int) raises -> T:
+    # The root is taken before rounding, as the variance can leave the range.
+    comptime for d in [DType.float16, DType.float32]:
+        comptime if T == Complex[d]:
+            var wide = _cast_complex[DType.float64](
+                rebind[MatrixView[Complex[d], v.origin]](v)
+            )
+            var s = _stddev(wide.view(), ddof)
+            return rebind[T](Complex[d](s.re().cast[d]())).copy()
+    return _variance(v, ddof, "stddev()").sqrt()
 
 
 # --- mean ---------------------------------------------------------------------
@@ -427,12 +460,12 @@ def mean[
         ValueError: If `axis` is neither 0 nor 1, or a lane is empty.
     """
     _check_float[dtype]()
-    check_axis(axis, "mean(a, axis)")
+    check_axis(axis, "mean()")
     var n = a.size() // max(lane_count(a, axis), 1)
     var means = fold_axis[func=_add_op[DType.float64, ...]](a, axis, Float64(0))
     if n == 0 and len(means) > 0:
         raise ValueError(
-            function="mean(a, axis)",
+            function="mean()",
             message="Cannot take the mean of an empty matrix.",
         )
     for i in range(len(means)):
@@ -485,7 +518,7 @@ def mean[
         ValueError: If `axis` is neither 0 nor 1, or a lane is empty.
     """
     _check_divides[T]()
-    check_axis(axis, "mean(a, axis)")
+    check_axis(axis, "mean()")
     var data = List[T](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         data.append(_mean(lane_view(a, axis, k)))
@@ -548,7 +581,7 @@ def variance[
             positive.
     """
     _check_float[dtype]()
-    check_axis(axis, "variance(a, axis)")
+    check_axis(axis, "variance()")
     var data = List[Scalar[dtype]](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         data.append(Scalar[dtype](_variance(lane_view(a, axis, k), ddof)))
@@ -600,7 +633,7 @@ def variance[
             positive.
     """
     _check_divides[T]()
-    check_axis(axis, "variance(a, axis)")
+    check_axis(axis, "variance()")
     var data = List[T](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         data.append(_variance(lane_view(a, axis, k), ddof))
@@ -634,7 +667,7 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_float[dtype]()
-    return Scalar[dtype](sqrt(_variance(a, ddof)))
+    return _stddev(a, ddof)
 
 
 def stddev[
@@ -661,10 +694,10 @@ def stddev[
             positive.
     """
     _check_float[dtype]()
-    check_axis(axis, "stddev(a, axis)")
+    check_axis(axis, "stddev()")
     var data = List[Scalar[dtype]](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
-        data.append(Scalar[dtype](sqrt(_variance(lane_view(a, axis, k), ddof))))
+        data.append(_stddev(lane_view(a, axis, k), ddof))
     return lanes_to_matrix(data^, axis)
 
 
@@ -688,7 +721,7 @@ def stddev[
         ValueError: If `n - ddof` is not positive.
     """
     _check_divides[T]()
-    return _variance(a, ddof).sqrt()
+    return _stddev(a, ddof)
 
 
 def stddev[
@@ -713,10 +746,10 @@ def stddev[
             positive.
     """
     _check_divides[T]()
-    check_axis(axis, "stddev(a, axis)")
+    check_axis(axis, "stddev()")
     var data = List[T](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
-        data.append(_variance(lane_view(a, axis, k), ddof).sqrt())
+        data.append(_stddev(lane_view(a, axis, k), ddof))
     return lanes_to_matrix(data^, axis)
 
 
@@ -867,8 +900,19 @@ def corrcoef[
     Raises:
         ValueError: If there are fewer than two observations.
     """
-    # A covariance can leave the range of a narrow type. A correlation cannot.
-    var c = cov(a.astype[Float64](), rowvar=rowvar, ddof=1)
+    _check_float[dtype]()
+    # A covariance can leave the range of the type. A correlation cannot, and it
+    # does not depend on the scale of a variable.
+    var x = a.astype[Float64]()
+    if not rowvar:
+        x = x.transpose()
+    for var row in x.rows_mut():
+        var largest = Float64(0)
+        for k in range(row.ncols()):
+            largest = max(largest, abs(row[0, k]))
+        if isfinite(largest):
+            row /= _power_of_two_below(largest)
+    var c = cov(x, rowvar=True, ddof=1)
     var p = c.nrows()
     var sd = List[Float64](capacity=p)
     for i in range(p):
@@ -921,7 +965,21 @@ def _corrcoef[
     T: Numeric & Rootable, //
 ](a: MatrixView[T, _], *, rowvar: Bool) raises -> Matrix[T]:
     _check_divides[T]()
-    var c = _cov(a, rowvar=rowvar, ddof=1)
+    var x = a.to_matrix() if rowvar else a.transpose()
+    comptime if T == Complex[DType.float64]:
+        # As for real elements: each variable is scaled into range.
+        for row in x.rows_mut():
+            var largest = Float64(0)
+            for k in range(row.ncols()):
+                ref z = rebind[Complex[DType.float64]](row[0, k])
+                largest = max(largest, max(abs(z.re()), abs(z.im())))
+            if isfinite(largest) and largest > 0:
+                var scale = rebind[T](
+                    Complex[DType.float64](_power_of_two_below(largest))
+                ).copy()
+                for k in range(row.ncols()):
+                    row[0, k] = row[0, k] / scale
+    var c = _cov(x, rowvar=True, ddof=1)
     var p = c.nrows()
     var sd = List[T](capacity=p)
     for i in range(p):

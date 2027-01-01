@@ -1,6 +1,6 @@
 """The constructor that fills with zeros checks the size as well."""
 
-# EXPECT: Assert Error: `Matrix` layout overruns its buffer
+# EXPECT: Assert Error: The shape is too large
 
 import linamo as la
 

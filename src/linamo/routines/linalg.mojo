@@ -15,7 +15,7 @@ from linamo.traits.conjugable import Conjugable, HasMagnitude
 from linamo.types.complex import Complex
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
-from linamo.utils.element import dtype_of
+from linamo.utils.element import divides, dtype_of
 from linamo.utils.kernels import add_scaled, at, dot, rotate
 
 # ===---------------------------------------------------------------------- ===#
@@ -151,14 +151,6 @@ def trace[T: Numeric, //](a: MatrixView[T, _]) raises -> T:
 # The operations below choose between the two instead.
 
 
-def _divides[T: AnyType]() -> Bool:
-    """Whether `/` gives the quotient, rather than truncating it."""
-    comptime if conforms_to(T, Numeric):
-        return T != BigInt
-    else:
-        return dtype_of[T]().is_floating_point()
-
-
 def _zero[T: Copyable & Deinitable]() -> T:
     comptime if conforms_to(T, Numeric):
         return T.zero()
@@ -261,7 +253,7 @@ comptime _DIVIDES = (
 
 def _check_divides[T: AnyType]():
     """Refuses integers in a routine that divides."""
-    comptime assert _divides[T](), _DIVIDES
+    comptime assert divides[T](), _DIVIDES
 
 
 def _check_square(a: MatrixView, function: String) raises:
@@ -837,42 +829,22 @@ def solve[
 
 
 def _check_lu_factors(
-    l_rows: Int,
-    l_cols: Int,
-    u_rows: Int,
-    u_cols: Int,
-    piv: List[Int],
-    b_rows: Int,
-    function: String,
+    L: MatrixView, U: MatrixView, piv: List[Int], b_rows: Int, function: String
 ) raises:
-    """Raises unless L, U, P and b fit together as `lu` would leave them.
-
-    Args:
-        l_rows: The number of rows of L.
-        l_cols: The number of columns of L.
-        u_rows: The number of rows of U.
-        u_cols: The number of columns of U.
-        piv: The row permutation P.
-        b_rows: The number of rows of b.
-        function: The public routine to name in the error.
-
-    Raises:
-        ValueError: If L or U is not square, if their sizes differ, if P is
-            not a permutation of `0..n-1`, or if b does not have n rows.
-    """
-    var n = u_rows
-    if l_rows != l_cols or u_rows != u_cols or l_rows != n:
+    """Raises unless L, U, P and b fit together as `lu` would leave them."""
+    var n = U.nrows()
+    if L.nrows() != L.ncols() or n != U.ncols() or L.nrows() != n:
         raise ValueError(
             function=function,
             message=String(
                 "L and U must be square and of one size, got L ",
-                l_rows,
+                L.nrows(),
                 "x",
-                l_cols,
+                L.ncols(),
                 " and U ",
-                u_rows,
+                n,
                 "x",
-                u_cols,
+                U.ncols(),
                 ".",
             ),
         )
@@ -989,9 +961,19 @@ def _solve_lu_core[
             zero on its diagonal.
     """
     _check_divides[T]()
-    _check_lu_factors(
-        L.nrows(), L.ncols(), U.nrows(), U.ncols(), piv, b.nrows(), function
-    )
+    _check_lu_factors(L, U, piv, b.nrows(), function)
+    # Half precision is worked out in `Float32`: a product inside the
+    # substitution can leave its range although L, U, b and x fit.
+    comptime if T == Float16:
+        comptime Half = Scalar[DType.float16]
+        var x = _solve_lu_core[Float32](
+            rebind[MatrixView[Half, L.origin]](L).astype[Float32](),
+            rebind[MatrixView[Half, U.origin]](U).astype[Float32](),
+            piv,
+            rebind[MatrixView[Half, b.origin]](b).astype[Float32](),
+            function,
+        )
+        return rebind_var[Matrix[T]](x.astype[Float16]())
     var n = U.nrows()
     var k = b.ncols()
     for i in range(n):
@@ -1082,35 +1064,6 @@ def inv[T: Copyable & Deinitable, //](a: MatrixView[T, _]) raises -> Matrix[T]:
 # eigendecomposition and is a different routine.
 
 
-def _matrix_power_core[
-    T: Copyable & Deinitable
-](a: MatrixView[T, _], exponent: Int) raises -> Matrix[T]:
-    """Computes `matrix_power` with the given arithmetic."""
-    _check_square(a, "matrix_power()")
-    var result = _identity[T](a.nrows())
-    var base = a.to_matrix()
-    if exponent < 0:
-        comptime if _divides[T]():
-            base = _solve_core[T](a, result, "matrix_power()")
-        else:
-            raise ValueError(
-                function="matrix_power()",
-                message=(
-                    "An integer matrix has no integer inverse in general."
-                    " Convert it first, e.g. `a.astype[Float64]()`, or to a"
-                    " `Decimal` matrix for `BInt`."
-                ),
-            )
-    var remaining = abs(exponent)
-    while remaining > 0:
-        if remaining % 2 == 1:
-            result = _matmul(result, base)
-        remaining //= 2
-        if remaining > 0:
-            base = _matmul(base, base)
-    return result^
-
-
 def matrix_power[
     T: Copyable & Deinitable, //
 ](a: MatrixView[T, _], exponent: Int) raises -> Matrix[T]:
@@ -1134,7 +1087,29 @@ def matrix_power[
         ValueError: If the matrix is not square, or if a negative exponent is
             asked of a singular matrix or of an integer one.
     """
-    return _matrix_power_core[T](a, exponent)
+    _check_square(a, "matrix_power()")
+    var result = _identity[T](a.nrows())
+    var base = a.to_matrix()
+    if exponent < 0:
+        comptime if divides[T]():
+            base = _solve_core[T](a, result, "matrix_power()")
+        else:
+            raise ValueError(
+                function="matrix_power()",
+                message=(
+                    "An integer matrix has no integer inverse in general."
+                    " Convert it first, e.g. `a.astype[Float64]()`, or to a"
+                    " `Decimal` matrix for `BInt`."
+                ),
+            )
+    var remaining = abs(exponent)
+    while remaining > 0:
+        if remaining % 2 == 1:
+            result = _matmul(result, base)
+        remaining //= 2
+        if remaining > 0:
+            base = _matmul(base, base)
+    return result^
 
 
 def _check_full_rank[
@@ -2266,7 +2241,8 @@ def norm[
 
     For an `n x 1` matrix (a column vector) these are the vector norms: "fro"
     and "2" are the Euclidean length, "1" the sum of absolute values and "inf"
-    the largest absolute value.
+    the largest absolute value. For a `1 x n` matrix, "1" and "inf" change
+    places.
 
     "2", "-2" and "nuc" call `svd`, so they cost far more than the others.
 
@@ -2525,11 +2501,21 @@ def cond[d: DType, //](a: MatrixView[Complex[d], _]) raises -> Scalar[d]:
     return _cond_from_singular[d](usv[1])
 
 
+def _relative_cutoff[dtype: DType](larger_dimension: Int) -> Scalar[dtype]:
+    """Returns the default tolerance of `matrix_rank` and `pinv`.
+
+    It is NumPy's `max(m, n) * eps`, but at most `sqrt(eps)`. Otherwise it would
+    reach 1 for a `Float16` matrix of 1024 rows, which would then have rank 0.
+    """
+    var eps = _machine_epsilon[dtype]()
+    return min(Scalar[dtype](larger_dimension) * eps, sqrt(eps))
+
+
 def _rank_from_singular[
     dtype: DType
 ](
     values: List[Scalar[dtype]],
-    tol: Optional[Scalar[dtype]],
+    tol: Optional[Float64],
     larger_dimension: Int,
 ) -> Int:
     """Counts the singular values above a threshold.
@@ -2544,19 +2530,14 @@ def _rank_from_singular[
 
     Returns:
         The number of singular values greater than `tol`. The default `tol`
-        is the largest singular value times `larger_dimension` times the
-        machine epsilon, as in `numpy.linalg.matrix_rank`.
+        is the largest singular value times `_relative_cutoff`.
     """
     var count = len(values)
     if count == 0:
         return 0
-    # The two small factors first: `values[0] * larger_dimension` can
-    # overflow.
-    var threshold = values[0] * (
-        Scalar[dtype](larger_dimension) * _machine_epsilon[dtype]()
-    )
+    var threshold = values[0] * _relative_cutoff[dtype](larger_dimension)
     if tol:
-        threshold = tol.value()
+        threshold = Scalar[dtype](tol.value())
     var rank = 0
     for i in range(count):
         if values[i] > threshold:
@@ -2569,7 +2550,7 @@ def matrix_rank[
 ](
     a: MatrixView[Scalar[dtype], _],
     *,
-    tol: Optional[Scalar[dtype]] = None,
+    tol: Optional[Float64] = None,
 ) raises -> Int:
     """Computes the rank of a matrix from its singular values.
 
@@ -2608,7 +2589,7 @@ def matrix_rank[
 ](
     a: MatrixView[Complex[d], _],
     *,
-    tol: Optional[Scalar[d]] = None,
+    tol: Optional[Float64] = None,
 ) raises -> Int:
     """Computes the rank of a complex matrix from its singular values.
 
@@ -2636,7 +2617,7 @@ def _pinv_cutoff[
     dtype: DType
 ](
     values: List[Scalar[dtype]],
-    rcond: Optional[Scalar[dtype]],
+    rtol: Optional[Float64],
     larger_dimension: Int,
 ) -> Scalar[dtype]:
     """Returns the size a singular value must exceed for `pinv` to invert it.
@@ -2646,18 +2627,18 @@ def _pinv_cutoff[
 
     Args:
         values: The singular values, in descending order.
-        rcond: The cutoff relative to the largest singular value, or `None`
-            for the default, `larger_dimension` times the machine epsilon.
+        rtol: The cutoff relative to the largest singular value, or `None`
+            for `_relative_cutoff`.
         larger_dimension: The larger of the numbers of rows and columns.
 
     Returns:
-        `rcond` times the largest singular value, or 0 if there are none.
+        `rtol` times the largest singular value, or 0 if there are none.
     """
     if len(values) == 0:
         return Scalar[dtype](0)
-    var relative = Scalar[dtype](larger_dimension) * _machine_epsilon[dtype]()
-    if rcond:
-        relative = rcond.value()
+    var relative = _relative_cutoff[dtype](larger_dimension)
+    if rtol:
+        relative = Scalar[dtype](rtol.value())
     return relative * values[0]
 
 
@@ -2666,7 +2647,7 @@ def pinv[
 ](
     a: MatrixView[Scalar[dtype], _],
     *,
-    rcond: Optional[Scalar[dtype]] = None,
+    rtol: Optional[Float64] = None,
 ) raises -> Matrix[Scalar[dtype]]:
     """Computes the Moore-Penrose pseudo-inverse of a matrix.
 
@@ -2676,8 +2657,8 @@ def pinv[
     least-squares solution of `A x = b` of the smallest length, which exists
     for any shape and any rank.
 
-    A singular value is negligible if it is not greater than `rcond` times
-    the largest one. By default `rcond` is `max(m, n) * eps`, with `eps` the
+    A singular value is negligible if it is not greater than `rtol` times
+    the largest one. By default `rtol` is `max(m, n) * eps`, with `eps` the
     machine epsilon of the dtype, as `numpy.linalg.pinv(a, rtol=None)` uses
     and as `matrix_rank` does. NumPy's own default is the fixed `1e-15`.
 
@@ -2686,7 +2667,7 @@ def pinv[
 
     Args:
         a: The `m x n` matrix or view to invert.
-        rcond: The cutoff for small singular values, relative to the
+        rtol: The cutoff for small singular values, relative to the
             largest.
 
     Returns:
@@ -2706,7 +2687,7 @@ def pinv[
     ref u = usv[0]
     ref singular = usv[1]
     ref vh = usv[2]
-    var cutoff = _pinv_cutoff[dtype](singular, rcond, max(m, n))
+    var cutoff = _pinv_cutoff[dtype](singular, rtol, max(m, n))
     var data = List[Scalar[dtype]](length=n * m, fill=0)
     for k in range(len(singular)):
         if singular[k] > cutoff:
@@ -2723,19 +2704,19 @@ def pinv[
 ](
     a: MatrixView[Complex[d], _],
     *,
-    rcond: Optional[Scalar[d]] = None,
+    rtol: Optional[Float64] = None,
 ) raises -> Matrix[Complex[d]]:
     """Computes the Moore-Penrose pseudo-inverse of a complex matrix.
 
     It is defined as in the floating-point overload, with the conjugate
-    transposes of `U` and `Vh`: `V diag(1 / S) U^H`. `rcond` is a real number.
+    transposes of `U` and `Vh`: `V diag(1 / S) U^H`. `rtol` is a real number.
 
     Parameters:
         d: The component dtype of the matrix elements.
 
     Args:
         a: The `m x n` matrix or view to invert.
-        rcond: The cutoff for small singular values, relative to the
+        rtol: The cutoff for small singular values, relative to the
             largest.
 
     Returns:
@@ -2751,7 +2732,7 @@ def pinv[
     ref u = usv[0]
     ref singular = usv[1]
     ref vh = usv[2]
-    var cutoff = _pinv_cutoff[d](singular, rcond, max(m, n))
+    var cutoff = _pinv_cutoff[d](singular, rtol, max(m, n))
     var data = List[Complex[d]](length=n * m, fill=Complex[d](0))
     for k in range(len(singular)):
         if singular[k] > cutoff:

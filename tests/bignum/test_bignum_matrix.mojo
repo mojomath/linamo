@@ -140,13 +140,6 @@ def test_mul_method_is_element_wise() raises:
     testing.assert_equal(String(p[1, 0]), "9")
 
 
-def test_div_truncates_on_an_integral_element() raises:
-    """`/` on a `BInt` truncates toward zero, as `Int` does."""
-    var q = _a().div(la.matrix[BInt]([[2, 3], [2, 3]]))
-    testing.assert_equal(String(q[0, 0]), "0")
-    testing.assert_equal(String(q[1, 0]), "1")
-
-
 def test_neg_and_scalar_operands() raises:
     """Negation, and a value on either side of the operator."""
     var n = -_a()

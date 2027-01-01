@@ -2,6 +2,10 @@
 Compile-time facts about a matrix element type.
 """
 
+from std.sys import simd_width_of
+
+from decimo import BigInt, Numeric
+
 
 def dtype_of[T: AnyType]() -> DType:
     """Returns the `DType` behind a scalar element type.
@@ -44,6 +48,10 @@ def dtype_of[T: AnyType]() -> DType:
         return DType.int128
     elif T == UInt128:
         return DType.uint128
+    elif T == Int256:
+        return DType.int256
+    elif T == UInt256:
+        return DType.uint256
     elif T == Int:
         return DType.int
     elif T == UInt:
@@ -63,3 +71,29 @@ def dtype_of[T: AnyType]() -> DType:
             " also takes the types that conform to `Numeric` and have an order"
             " or a magnitude."
         )
+
+
+def native_width[dtype: DType]() -> Int:
+    """Returns how many elements a SIMD register holds, and at least 1.
+
+    `simd_width_of` is 0 for the 256-bit integers.
+    """
+    return max(1, simd_width_of[dtype]())
+
+
+def divides[T: AnyType]() -> Bool:
+    """Whether `/` gives the quotient, rather than truncating it."""
+    comptime if conforms_to(T, Numeric):
+        return T != BigInt
+    else:
+        return dtype_of[T]().is_floating_point()
+
+
+def check_quotient[T: AnyType]():
+    """Refuses integers and masks for the element-wise `/`."""
+    comptime assert divides[T](), (
+        "`/` does not take integers, as it would truncate the quotient. Write"
+        " `//` for floor division, or convert the matrix first:"
+        " `a.astype[Float64]()` for an integer dtype, `Rational` or `Decimal`"
+        " elements for `BInt`."
+    )

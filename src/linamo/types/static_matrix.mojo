@@ -2,6 +2,8 @@
 This module defines the `StaticMatrix` type which is a statically sized 2D matrix.
 """
 
+from std.bit import next_power_of_two
+
 from linamo.utils.str import element_type_name
 from linamo.utils.formatting import write_header
 from linamo.utils.element import dtype_of
@@ -10,37 +12,23 @@ from linamo.types.matrix import Matrix
 import linamo.routines.math
 
 
-def next_power_of_two(x: Int) -> Int:
-    """Returns the next power of two greater than or equal to x."""
-    if x <= 1:
-        return 1
-    var v = x - 1
-    v |= v >> 1
-    v |= v >> 2
-    v |= v >> 4
-    v |= v >> 8
-    v |= v >> 16
-    v |= v >> 32
-    return v + 1
-
-
 # [Mojo Miji]
 # The parameter is an element type, spelled as on `Matrix` and `MatrixView`,
 # even though this type can only ever hold a scalar: its buffer is a single
 # SIMD register, so the dtype has to be known where the field is declared.
-# `dtype_of` recovers it from `T` at compile time and rejects anything that is
+# `dtype_of` recovers it from `Element` at compile time and rejects anything that is
 # not a `Scalar[d]` --- which is the right answer rather than a limitation. A
 # `StaticMatrix[BigInt]` would have no register to live in, and an
 # arbitrary-precision element has nothing to gain from static shapes anyway;
 # that is what `Matrix` is for.
-struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
-    Copyable, Writable
-):
+struct StaticMatrix[
+    Element: Copyable & Deinitable, num_rows: Int, num_cols: Int
+](Copyable, Writable):
 
     """A statically sized 2D matrix type.
 
     Parameters:
-        T: The type of the matrix elements. Must be a scalar.
+        Element: The type of the matrix elements. Must be a scalar.
         num_rows: The number of rows in the matrix.
         num_cols: The number of columns in the matrix.
     """
@@ -51,16 +39,16 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     comptime ROW_STRIDE = Self.BUFFER_COL_LEN
     comptime COL_STRIDE = 1
 
-    comptime dtype = dtype_of[Self.T]()
-    """The dtype behind `T`, recovered at compile time for the SIMD buffer."""
-    comptime ElementType = Self.T
-    """The type of the elements in the matrix. A second name for `T`."""
+    comptime dtype = dtype_of[Self.Element]()
+    """The dtype behind `Element`, recovered at compile time for the SIMD buffer."""
+    comptime ElementType = Self.Element
+    """The type of the elements in the matrix. A second name for `Element`."""
 
     var _data: SIMD[Self.dtype, Self.BUFFER_SIZE]
     """A SIMD array representing the data of the matrix."""
 
     # [Mojo Miji]
-    # `Self.T` and `Scalar[Self.dtype]` are the same type, but `dtype_of` is an opaque
+    # `Self.Element` and `Scalar[Self.dtype]` are the same type, but `dtype_of` is an opaque
     # compile-time call, so the compiler will not equate them on its own. These
     # two are the only places that gap is bridged; everything else in the file,
     # and every caller outside it, works in whichever of the two names is
@@ -193,17 +181,12 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
         """Initializes the matrix with SIMD that match the size of buffer."""
         self._data = simd
 
-    def __init__(out self, *, copy: Self):
-        """Initializes the matrix by copying another matrix."""
-        self._data = copy._data
-
     # ===--------------------------------------------------------------------===#
     # Element Access and Mutation
     # ===--------------------------------------------------------------------===#
 
     def __getitem__(self, row: Int, col: Int) -> Self.ElementType:
-        """Accesses an element of the matrix view using row and column indices.
-        """
+        """Returns the element at the given row and column."""
         debug_assert[assert_mode="safe"](
             indices_within_bounds(row, col, Self.num_rows, Self.num_cols),
             "`StaticMatrix` index out of bounds",
@@ -214,7 +197,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     # Conversion
     # ===--------------------------------------------------------------------===#
 
-    def to_matrix(self) -> Matrix[Self.T]:
+    def to_matrix(self) -> Matrix[Self.Element]:
         """Copies the matrix into a new owning, C-contiguous `Matrix`.
 
         This is the only bridge between `StaticMatrix` and the rest of the
@@ -242,7 +225,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
         for i in range(Self.num_rows):
             for j in range(Self.num_cols):
                 buffer.append(self[i, j])
-        return Matrix[Self.T](buffer^, Self.num_rows, Self.num_cols)
+        return Matrix[Self.Element](buffer^, Self.num_rows, Self.num_cols)
 
     # ===--------------------------------------------------------------------===#
     # String Representation and Writing
@@ -279,10 +262,16 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
         """Performs element-wise addition of two matrices."""
         return linamo.routines.math.add(self._as_simd(), other._as_simd())
 
+    def __sub__(
+        self, other: Self
+    ) -> StaticMatrix[Scalar[Self.dtype], Self.num_rows, Self.num_cols]:
+        """Performs element-wise subtraction of two matrices."""
+        return linamo.routines.math.sub(self._as_simd(), other._as_simd())
+
     def __matmul__[
         other_num_cols: Int, //
     ](
-        self, other: StaticMatrix[Self.T, Self.num_cols, other_num_cols]
+        self, other: StaticMatrix[Self.Element, Self.num_cols, other_num_cols]
     ) -> StaticMatrix[Scalar[Self.dtype], Self.num_rows, other_num_cols]:
         """Performs matrix multiplication of two matrices."""
         return linamo.routines.math.matmul(self._as_simd(), other._as_simd())
@@ -290,7 +279,7 @@ struct StaticMatrix[T: Copyable & Deinitable, num_rows: Int, num_cols: Int](
     def __mul__[
         other_num_cols: Int, //
     ](
-        self, other: StaticMatrix[Self.T, Self.num_cols, other_num_cols]
+        self, other: StaticMatrix[Self.Element, Self.num_cols, other_num_cols]
     ) -> StaticMatrix[Scalar[Self.dtype], Self.num_rows, other_num_cols]:
         """Performs matrix multiplication, the same as `@`."""
         return linamo.routines.math.matmul(self._as_simd(), other._as_simd())

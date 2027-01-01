@@ -245,8 +245,8 @@ def test_scalar_inplace_operator_keeps_views_valid() raises:
     testing.assert_equal(v[1, 0], 4.5)
     a //= 1.0
     testing.assert_equal(v[1, 0], 4.0)
-    a %= 3.0
-    testing.assert_equal(v[1, 0], 1.0)
+    a %= 2.5
+    testing.assert_equal(v[1, 0], 1.5)
 
 
 def test_scalar_inplace_operator_column_major() raises:

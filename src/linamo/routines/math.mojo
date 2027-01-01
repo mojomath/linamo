@@ -8,7 +8,6 @@ from max.algorithm import parallelize
 from std.sys import (
     CompilationTarget,
     num_physical_cores,
-    simd_width_of,
 )
 
 from decimo import Numeric
@@ -24,6 +23,7 @@ from linamo.routines.functional import (
     fold_simd,
     lanes_to_matrix,
 )
+from linamo.utils.element import check_quotient, native_width
 from linamo.utils.indexing import get_offset
 from linamo.utils.kernels import add_scaled, dot
 
@@ -113,6 +113,7 @@ def div[
     Returns:
         A new matrix containing the element-wise quotient of a and b.
     """
+    check_quotient[T]()
     return StaticMatrix[T, nrows, ncols](a._data / b._data)
 
 
@@ -614,6 +615,9 @@ def matmul[
     Returns:
         A new C-contiguous matrix containing the product of a and b.
     """
+    comptime assert (
+        dtype != DType.bool
+    ), "`matmul` does not take masks. Convert them first with `astype`."
     return _matmul_view_simd(a, b)
 
 
@@ -676,7 +680,7 @@ def _elementwise_view[
     if a.is_c_contiguous() and b.is_c_contiguous():
         # Fast SIMD path: both operands are dense row-major, so we can do a
         # single linear pass with vectorized loads/stores.
-        comptime simd_w = (8 if out == DType.bool else 1) * simd_width_of[
+        comptime simd_w = (8 if out == DType.bool else 1) * native_width[
             dtype
         ]()
         var a_ptr = a._data.unsafe_ptr()
@@ -729,7 +733,7 @@ def _scalar_elementwise_view[
     var result = Matrix[Scalar[out]](M, N, N, 1)
 
     if a.is_c_contiguous():
-        comptime simd_w = (8 if out == DType.bool else 1) * simd_width_of[
+        comptime simd_w = (8 if out == DType.bool else 1) * native_width[
             dtype
         ]()
         var m_ptr = a._data.unsafe_ptr()
@@ -864,6 +868,7 @@ def div[
     Raises:
         ValueError: If the shapes differ.
     """
+    check_quotient[Scalar[dtype]]()
     return _elementwise_view[func=Scalar[dtype].__truediv__](a, b)
 
 
@@ -938,6 +943,7 @@ def div[
     Returns:
         A new matrix with `a / b` for every element.
     """
+    check_quotient[Scalar[dtype]]()
     return _scalar_elementwise_view[func=Scalar[dtype].__truediv__](a, b)
 
 
@@ -969,7 +975,7 @@ def _elementwise_inplace[
     var a_ptr = a._mut_ptr()
 
     if a.is_c_contiguous() and b.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
+        comptime simd_w = native_width[dtype]()
         var b_ptr = b._data.unsafe_ptr()
         var b_off = b.offset()
 
@@ -1004,7 +1010,7 @@ def _scalar_elementwise_inplace[
     var a_ptr = a._mut_ptr()
 
     if a.is_c_contiguous():
-        comptime simd_w = simd_width_of[dtype]()
+        comptime simd_w = native_width[dtype]()
 
         def vec_scalar[w: Int](idx: Int) {imm a_ptr, imm b}:
             var chunk = a_ptr.unsafe_load[width=w](idx)
@@ -1036,6 +1042,11 @@ def _rsub_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
     return b - a
 
 
+def _neg_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
+    """Returns `-a`. `0 - a` would lose the sign of zero."""
+    return -a
+
+
 def _rdiv_op[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Scalar[dtype]:
     """Returns `b / a`, the operand order `__rtruediv__` needs."""
     return b / a
@@ -1052,7 +1063,7 @@ def neg[
     Returns:
         A new matrix with `-a` for every element.
     """
-    return _rsub(a, Scalar[dtype](0))
+    return _scalar_elementwise_view[func=_neg_op[dtype]](a, 0)
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -1240,6 +1251,7 @@ def _rdiv[
     Scalar[dtype]
 ]:
     """Divides a scalar by every element of a matrix view (`b / a`)."""
+    check_quotient[Scalar[dtype]]()
     return _scalar_elementwise_view[func=_rdiv_op[dtype]](a, b)
 
 
@@ -1275,6 +1287,11 @@ def _max_op[
     return (a.gt(b) | a.ne(a)).select(a, b)
 
 
+comptime _NO_MASK = (
+    "`prod` does not take a mask. Use `all`, or convert the mask with `astype`."
+)
+
+
 def prod[
     dtype: DType, origin: Origin[mut=False], //
 ](a: MatrixView[Scalar[dtype], origin]) -> Scalar[dtype]:
@@ -1290,6 +1307,7 @@ def prod[
     Returns:
         The product of all elements, or one if the operand is empty.
     """
+    comptime assert dtype != DType.bool, _NO_MASK
     return fold_simd[func=_mul_op[dtype, ...]](a, Scalar[dtype](1))
 
 
@@ -1315,7 +1333,8 @@ def prod[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "prod(a, axis)")
+    comptime assert dtype != DType.bool, _NO_MASK
+    check_axis(axis, "prod()")
     return lanes_to_matrix[dtype](
         fold_axis[func=_mul_op[dtype, ...]](a, axis, Scalar[dtype](1)), axis
     )
@@ -1341,7 +1360,7 @@ def min[
     """
     if a.size() == 0:
         raise ValueError(
-            function="min(a)", message="Cannot reduce an empty matrix."
+            function="min()", message="Cannot reduce an empty matrix."
         )
     return fold_simd[func=_min_op[dtype, ...]](a, Scalar[dtype].max)
 
@@ -1371,9 +1390,9 @@ def min[
     """
     if a.size() == 0:
         raise ValueError(
-            function="min(a, axis)", message="Cannot reduce an empty matrix."
+            function="min()", message="Cannot reduce an empty matrix."
         )
-    check_axis(axis, "min(a, axis)")
+    check_axis(axis, "min()")
     return lanes_to_matrix[dtype](
         fold_axis[func=_min_op[dtype, ...]](a, axis, Scalar[dtype].max), axis
     )
@@ -1399,7 +1418,7 @@ def max[
     """
     if a.size() == 0:
         raise ValueError(
-            function="max(a)", message="Cannot reduce an empty matrix."
+            function="max()", message="Cannot reduce an empty matrix."
         )
     return fold_simd[func=_max_op[dtype, ...]](a, Scalar[dtype].min)
 
@@ -1429,9 +1448,9 @@ def max[
     """
     if a.size() == 0:
         raise ValueError(
-            function="max(a, axis)", message="Cannot reduce an empty matrix."
+            function="max()", message="Cannot reduce an empty matrix."
         )
-    check_axis(axis, "max(a, axis)")
+    check_axis(axis, "max()")
     return lanes_to_matrix[dtype](
         fold_axis[func=_max_op[dtype, ...]](a, axis, Scalar[dtype].min), axis
     )
@@ -1439,7 +1458,7 @@ def max[
 
 def cumprod[
     dtype: DType, origin: Origin[mut=False], //
-](a: MatrixView[Scalar[dtype], origin]) raises -> Matrix[Scalar[dtype]]:
+](a: MatrixView[Scalar[dtype], origin]) raises Never -> Matrix[Scalar[dtype]]:
     """Returns the running product over every element, in row-major order.
 
     Parameters:
@@ -1485,7 +1504,7 @@ def cumprod[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "cumprod(a, axis)")
+    check_axis(axis, "cumprod()")
 
     var result = Matrix[Scalar[dtype]](a.nrows(), a.ncols(), a.ncols(), 1)
     if axis == 0:
@@ -1605,7 +1624,7 @@ def div[
 ](a: MatrixView[T, _], b: MatrixView[T, _]) raises -> Matrix[T]:
     """Element-wise division of two matrices or views.
 
-    On an integral element type this truncates toward zero, as `Int` does.
+    Integers are refused at compile time, as the quotient would be truncated.
 
     Args:
         a: The first matrix or view.
@@ -1617,6 +1636,7 @@ def div[
     Raises:
         ValueError: If the shapes differ.
     """
+    check_quotient[T]()
     return _elementwise_numeric[func=T.__truediv__](a, b)
 
 
@@ -1669,6 +1689,7 @@ def div[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
     Returns:
         A new matrix with `a / b` for every element.
     """
+    check_quotient[T]()
     return _scalar_elementwise_numeric[func=T.__truediv__](a, b)
 
 
@@ -1703,6 +1724,7 @@ def _rsub[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
 
 def _rdiv[T: Numeric, //](a: MatrixView[T, _], b: T) raises -> Matrix[T]:
     """Divides a value by every element of a matrix or view."""
+    check_quotient[T]()
     return _scalar_elementwise_numeric[func=_rdiv_numeric[T]](a, b)
 
 

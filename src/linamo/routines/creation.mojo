@@ -7,9 +7,11 @@ from std.math import ceil
 from decimo import Numeric, Parsable
 
 from linamo.errors import ValueError
+from linamo.routines.manipulation import _check_order, _unravel, _with_order
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 from linamo.types.static_matrix import StaticMatrix
+from linamo.utils.indexing import element_count, shape_is_allocatable
 
 # ===---------------------------------------------------------------------- ===#
 # Matrix creation routines
@@ -50,20 +52,7 @@ def matrix[
     var nrows = len(list)
     var ncols = len(list[0])
 
-    var row_stride: Int
-    var col_stride: Int
-    if order == "C":
-        row_stride = ncols
-        col_stride = 1  # Row-major order
-    elif order == "F":
-        col_stride = nrows
-        row_stride = 1  # Column-major order
-    else:
-        raise ValueError(
-            function="matrix()",
-            message="Invalid order. Must be 'C' or 'F'.",
-        )
-
+    _check_order(order, "matrix()")
     for row in list:
         if len(row) != ncols:
             raise ValueError(
@@ -76,19 +65,12 @@ def matrix[
     # scalar element the two are the same; for an element that owns a heap
     # allocation they are not, because assigning into an uninitialised slot
     # runs a destructor over whatever happened to be there.
-    var c_order = row_stride == ncols
+    var c_order = order == "C"
     var data = List[T](capacity=nrows * ncols)
     for p in range(nrows * ncols):
-        var row = p // ncols if c_order else p % nrows
-        var col = p % ncols if c_order else p // nrows
-        data.append(list[row][col].copy())
-    return Matrix[T](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=row_stride,
-        col_stride=col_stride,
-    )
+        var i, j = _unravel(p, nrows, ncols, c_order)
+        data.append(list[i][j].copy())
+    return _with_order(data^, nrows, ncols, order)
 
 
 def matrix[
@@ -129,26 +111,8 @@ def matrix[
             function="matrix()",
             message="Data length does not match the specified shape.",
         )
-    var row_stride: Int
-    var col_stride: Int
-    if order == "C":
-        row_stride = ncols  # Row-major order
-        col_stride = 1
-    elif order == "F":
-        row_stride = 1  # Column-major order
-        col_stride = nrows
-    else:
-        raise ValueError(
-            function="matrix()",
-            message="Invalid order. Must be 'C' or 'F'.",
-        )
-    return Matrix[T](
-        buffer=flat_list^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=row_stride,
-        col_stride=col_stride,
-    )
+    _check_order(order, "matrix()")
+    return _with_order(flat_list^, nrows, ncols, order)
 
 
 def smatrix[
@@ -297,7 +261,9 @@ def zeros[
         A new matrix of shape (nrows, ncols) filled with zeros.
     """
     return Matrix[Scalar[dtype]](
-        List[Scalar[dtype]](length=nrows * ncols, fill=0), nrows, ncols
+        List[Scalar[dtype]](length=element_count(nrows, ncols), fill=0),
+        nrows,
+        ncols,
     )
 
 
@@ -314,7 +280,9 @@ def zeros[T: Numeric](nrows: Int, ncols: Int) -> Matrix[T]:
     Returns:
         A new matrix of shape (nrows, ncols) filled with zeros.
     """
-    return Matrix[T](List[T](length=nrows * ncols, fill=T.zero()), nrows, ncols)
+    return Matrix[T](
+        List[T](length=element_count(nrows, ncols), fill=T.zero()), nrows, ncols
+    )
 
 
 def ones[
@@ -334,7 +302,9 @@ def ones[
         A new matrix of shape (nrows, ncols) filled with ones.
     """
     return Matrix[Scalar[dtype]](
-        List[Scalar[dtype]](length=nrows * ncols, fill=1), nrows, ncols
+        List[Scalar[dtype]](length=element_count(nrows, ncols), fill=1),
+        nrows,
+        ncols,
     )
 
 
@@ -351,7 +321,9 @@ def ones[T: Numeric](nrows: Int, ncols: Int) -> Matrix[T]:
     Returns:
         A new matrix of shape (nrows, ncols) filled with ones.
     """
-    return Matrix[T](List[T](length=nrows * ncols, fill=T.one()), nrows, ncols)
+    return Matrix[T](
+        List[T](length=element_count(nrows, ncols), fill=T.one()), nrows, ncols
+    )
 
 
 def full[
@@ -371,7 +343,9 @@ def full[
         A new matrix of shape (nrows, ncols) filled with fill_value.
     """
     return Matrix[T](
-        List[T](length=nrows * ncols, fill=fill_value), nrows, ncols
+        List[T](length=element_count(nrows, ncols), fill=fill_value),
+        nrows,
+        ncols,
     )
 
 
@@ -390,7 +364,7 @@ def eye[
     Returns:
         A new n×n identity matrix with ones on the diagonal and zeros elsewhere.
     """
-    var data = List[Scalar[dtype]](length=n * n, fill=0)
+    var data = List[Scalar[dtype]](length=element_count(n, n), fill=0)
     for i in range(n):
         data[i * n + i] = 1
     return Matrix[Scalar[dtype]](data^, n, n)
@@ -408,7 +382,7 @@ def eye[T: Numeric](n: Int) -> Matrix[T]:
     Returns:
         A new n×n identity matrix with ones on the diagonal and zeros elsewhere.
     """
-    var data = List[T](length=n * n, fill=T.zero())
+    var data = List[T](length=element_count(n, n), fill=T.zero())
     for i in range(n):
         data[i * n + i] = T.one()
     return Matrix[T](data^, n, n)
@@ -464,7 +438,9 @@ def diag[
         elsewhere, where n is the length of `values`.
     """
     var n = len(values)
-    var data = List[T](length=n * n, fill=rebind[T](Scalar[dtype](0)))
+    var data = List[T](
+        length=element_count(n, n), fill=rebind[T](Scalar[dtype](0))
+    )
     for i in range(n):
         data[i * n + i] = values[i].copy()
     return Matrix[T](data^, n, n)
@@ -484,7 +460,7 @@ def diag[T: Numeric](var values: List[T]) -> Matrix[T]:
         elsewhere, where n is the length of `values`.
     """
     var n = len(values)
-    var data = List[T](length=n * n, fill=T.zero())
+    var data = List[T](length=element_count(n, n), fill=T.zero())
     for i in range(n):
         data[i * n + i] = values[i].copy()
     return Matrix[T](data^, n, n)
@@ -544,11 +520,10 @@ def empty[
         A new C-contiguous matrix of shape (nrows, ncols) with unspecified
         contents.
     """
-    debug_assert[assert_mode="safe"](
-        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
-    )
     return Matrix[Scalar[dtype]](
-        List[Scalar[dtype]](unsafe_uninit_length=nrows * ncols), nrows, ncols
+        List[Scalar[dtype]](unsafe_uninit_length=element_count(nrows, ncols)),
+        nrows,
+        ncols,
     )
 
 
@@ -678,7 +653,7 @@ def arange[
     Raises:
         ValueError: If `step` is zero, or if the range is empty.
     """
-    comptime fn_name = "arange(start, stop, step)"
+    comptime fn_name = "arange()"
     # `T` is `Scalar[dtype]`, but the compiler does not refine it inside the
     # body, so the three bounds are restated once and used as scalars below.
     var lo = rebind[Scalar[dtype]](start)
@@ -704,6 +679,9 @@ def arange[
                 " contains no values.",
             ),
         )
+
+    if not shape_is_allocatable(1, count):
+        raise ValueError(function=fn_name, message="The range is too long.")
 
     var data = List[Scalar[dtype]](unsafe_uninit_length=count)
     for k in range(count):
@@ -772,7 +750,7 @@ def linspace[
         " fractions in general. Write `linspace(0.0, 1.0, 5)`, or"
         " `linspace[Float64](0, 1, 5)` for integer bounds."
     )
-    comptime fn_name = "linspace(start, stop, num, endpoint)"
+    comptime fn_name = "linspace()"
     if num < 1:
         raise ValueError(
             function=fn_name,
@@ -782,6 +760,9 @@ def linspace[
                 ".",
             ),
         )
+
+    if not shape_is_allocatable(1, num):
+        raise ValueError(function=fn_name, message="`num` is too large.")
 
     var first = Float64(rebind[Scalar[dtype]](start))
     var last = Float64(rebind[Scalar[dtype]](stop))
@@ -949,9 +930,8 @@ def _tokenize_rows[
         var c = Int(bytes[i])
         var opens = c == LBRACKET
         var closes = c == RBRACKET
-        # Anything that is not a digit, sign, dot or exponent letter ends the
-        # token. Being liberal here means `_parse_element` reports the bad
-        # token rather than this loop guessing at what a number looks like.
+        # Only white space, commas and brackets end a token, so that
+        # `_parse_element` sees and reports a bad one as it was written.
         var separates = (
             c == ord(" ")
             or c == ord("\t")
@@ -1066,7 +1046,7 @@ def from_string[
             number, if the rows have different lengths, or if `order` is
             neither "C" nor "F".
     """
-    comptime fn_name = "from_string(text, order)"
+    comptime fn_name = "from_string()"
     return matrix[Scalar[dtype]](
         _tokenize_rows[parse=_parse_element[dtype]](text, fn_name), order
     )
@@ -1102,7 +1082,7 @@ def from_string[
         ValueError: If a token is not a number, if the element count is not
             `nrows * ncols`, or if `order` is neither "C" nor "F".
     """
-    comptime fn_name = "from_string(text, nrows, ncols, order)"
+    comptime fn_name = "from_string()"
     var rows = _tokenize_rows[parse=_parse_element[dtype]](text, fn_name)
     var flat = List[Scalar[dtype]]()
     for row in rows:
@@ -1140,7 +1120,7 @@ def from_string[
             literal the element type accepts, if the rows have different
             lengths, or if `order` is neither "C" nor "F".
     """
-    comptime fn_name = "from_string(text, order)"
+    comptime fn_name = "from_string()"
     return matrix[T](
         _tokenize_rows[parse=_parse_parsable[T]](text, fn_name), order
     )
@@ -1174,7 +1154,7 @@ def from_string[
             the element count is not `nrows * ncols`, or if `order` is neither
             "C" nor "F".
     """
-    comptime fn_name = "from_string(text, nrows, ncols, order)"
+    comptime fn_name = "from_string()"
     var rows = _tokenize_rows[parse=_parse_parsable[T]](text, fn_name)
     var flat = List[T]()
     for row in rows:

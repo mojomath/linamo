@@ -1,6 +1,6 @@
 """The strides of one row can wrap around to a position in the buffer."""
 
-# EXPECT: Assert Error
+# EXPECT: Assert Error: `Matrix` layout overruns its buffer
 
 import linamo as la
 

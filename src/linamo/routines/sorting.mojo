@@ -14,7 +14,7 @@ into a library with only two dimensions would make `sort(m)` read like
 `sum(m)` while meaning something entirely different.
 
 `sort` and `argsort` allocate a result and leave the operand untouched.
-`sort_inplace` takes the matrix itself by mutable reference and rewrites it
+`sort_inplace` takes the matrix itself, or a writable view, and rewrites it
 through its own strides, so a transposed or column-major matrix keeps its
 layout.
 
@@ -89,7 +89,7 @@ def sort[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "sort(a, axis)")
+    check_axis(axis, "sort()")
 
     var result = a.to_matrix()
     sort_inplace(result, axis)
@@ -136,7 +136,7 @@ def sort_inplace[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "sort_inplace(a, axis)")
+    check_axis(axis, "sort_inplace()")
 
     for k in range(lane_count(a, axis)):
         var lane = lane_view(a, axis, k)
@@ -168,7 +168,7 @@ def argsort[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "argsort(a, axis)")
+    check_axis(axis, "argsort()")
     var result = Matrix[Scalar[DType.int64]](a.nrows(), a.ncols(), a.ncols(), 1)
 
     var n = a.ncols()

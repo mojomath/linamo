@@ -4,7 +4,7 @@ Defines logical and comparison routines for matrices.
 Element-wise comparisons take two operands of the same `dtype` and return a
 `Matrix[Scalar[DType.bool]]` of the same shape — the NumPy convention, where `a > b`
 is a mask rather than a single verdict. `Matrix` therefore does not conform to
-`EqualityComparable`: `a == b` is an element-wise mask, and asking whether two
+`Equatable`: `a == b` is an element-wise mask, and asking whether two
 matrices are wholly identical is a separate question (see
 `utils/test_utils.mojo`).
 """
@@ -400,6 +400,12 @@ def not_equal[
 # element that fails rather than allocate one bool per element first.
 
 
+comptime _NOT_FLOAT = (
+    "isclose and allclose require a floating-point dtype: integers are exact,"
+    " so `equal` is the comparison for them"
+)
+
+
 def _isclose_element[
     dtype: DType
 ](
@@ -457,10 +463,7 @@ def isclose[
     Raises:
         ValueError: If the two operands have different shapes.
     """
-    comptime assert dtype.is_floating_point(), (
-        "isclose and allclose require a floating-point dtype: integers are"
-        " exact, so `equal` is the comparison for them"
-    )
+    comptime assert dtype.is_floating_point(), _NOT_FLOAT
     check_same_shape(a, b)
     var mask = List[Scalar[DType.bool]](capacity=a.size())
     for i in range(a.nrows()):
@@ -497,10 +500,7 @@ def isclose[
     Returns:
         A boolean matrix of the same shape as `a`.
     """
-    comptime assert dtype.is_floating_point(), (
-        "isclose and allclose require a floating-point dtype: integers are"
-        " exact, so `equal` is the comparison for them"
-    )
+    comptime assert dtype.is_floating_point(), _NOT_FLOAT
     var mask = List[Scalar[DType.bool]](capacity=a.size())
     for i in range(a.nrows()):
         for j in range(a.ncols()):
@@ -538,10 +538,7 @@ def allclose[
     Raises:
         ValueError: If the two operands have different shapes.
     """
-    comptime assert dtype.is_floating_point(), (
-        "isclose and allclose require a floating-point dtype: integers are"
-        " exact, so `equal` is the comparison for them"
-    )
+    comptime assert dtype.is_floating_point(), _NOT_FLOAT
     check_same_shape(a, b)
     for i in range(a.nrows()):
         for j in range(a.ncols()):
@@ -577,10 +574,7 @@ def allclose[
     Returns:
         True if no element falls outside the tolerance.
     """
-    comptime assert dtype.is_floating_point(), (
-        "isclose and allclose require a floating-point dtype: integers are"
-        " exact, so `equal` is the comparison for them"
-    )
+    comptime assert dtype.is_floating_point(), _NOT_FLOAT
     for i in range(a.nrows()):
         for j in range(a.ncols()):
             if not _isclose_element(a[i, j], b, rtol, atol, equal_nan):
@@ -862,7 +856,7 @@ def all[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "all(a, axis)")
+    check_axis(axis, "all()")
     var values = List[Scalar[DType.bool]](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         values.append(all(lane_view(a, axis, k)))
@@ -911,7 +905,7 @@ def any[
     Raises:
         ValueError: If `axis` is neither 0 nor 1.
     """
-    check_axis(axis, "any(a, axis)")
+    check_axis(axis, "any()")
     var values = List[Scalar[DType.bool]](capacity=lane_count(a, axis))
     for k in range(lane_count(a, axis)):
         values.append(any(lane_view(a, axis, k)))

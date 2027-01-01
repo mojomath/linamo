@@ -10,6 +10,7 @@ Provides functions to convert between numpy ndarrays and Linamo matrices:
 from std.python import Python, PythonObject
 from std.memory import unsafe_memcpy
 
+from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
 
@@ -36,7 +37,7 @@ def from_numpy[
         data: A 2D numpy ndarray (PythonObject).
 
     Raises:
-        Error: If the array is not 2D or is empty.
+        ValueError: If the array is not 2D or is empty.
 
     Returns:
         A Matrix[Scalar[dtype]] with the same shape and data as the numpy array.
@@ -57,19 +58,39 @@ def from_numpy[
     # Validate dimensionality
     var ndim = Int(py=data.ndim)
     if ndim != 2:
-        raise Error("from_numpy: expected 2D array, got " + String(ndim) + "D")
+        raise ValueError(
+            function="from_numpy()",
+            message=String(
+                "Expected a 2D array, got ",
+                ndim,
+                (
+                    "D. Use `arr.reshape(-1, 1)` for a column or"
+                    " `arr.reshape(1, -1)` for a row."
+                ),
+            ),
+        )
 
     var nrows = Int(py=data.shape[0])
     var ncols = Int(py=data.shape[1])
 
     if nrows == 0 or ncols == 0:
-        raise Error("from_numpy: array must not be empty")
+        raise ValueError(function="from_numpy()", message="The array is empty.")
 
     # Map Mojo DType to numpy dtype for correct interpretation
     var np_dtype = np.dtype(String(dtype))
 
     # Ensure the array is C-contiguous and the correct dtype
     var np_arr = np.ascontiguousarray(data, dtype=np_dtype)
+
+    if (
+        Int(py=np_arr.ndim) != 2
+        or Int(py=np_arr.shape[0]) != nrows
+        or Int(py=np_arr.shape[1]) != ncols
+    ):
+        raise ValueError(
+            function="from_numpy()",
+            message="The shape of the argument is not that of its data.",
+        )
 
     # Get the data pointer from numpy's __array_interface__
     var pointer = np_arr.__array_interface__["data"][0].unsafe_get_as_pointer[

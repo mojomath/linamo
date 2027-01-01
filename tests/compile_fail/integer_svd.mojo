@@ -1,6 +1,6 @@
 """The result would be truncated to an integer."""
 
-# EXPECT: constraint failed
+# EXPECT: constraint failed: svd needs a floating-point element type
 
 import linamo as la
 

@@ -55,7 +55,7 @@ from decimo import (
 # Named by component width, as `Float64` is: a `ComplexFloat64` is a pair of
 # `Float64`. NumPy counts the bits of the pair and calls it `complex128`, which
 # reads as a wider component than it has.
-from linamo.traits.conjugable import Conjugable
+from linamo.traits.conjugable import Conjugable, HasMagnitude
 from linamo.types.complex import (
     Complex,
     ComplexFloat32,

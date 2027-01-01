@@ -30,6 +30,7 @@ is how a caller asks for the other layout.
 from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
 from linamo.types.matrix_view import MatrixView
+from linamo.utils.indexing import shape_is_allocatable
 
 
 # ===---------------------------------------------------------------------- ===#
@@ -48,11 +49,20 @@ def _check_order(order: String, function: String) raises:
         raise ValueError(
             function=function,
             message=String(
-                "Unknown index order '",
+                "Unknown order '",
                 order,
                 "'. Use 'C' (row-major) or 'F' (column-major).",
             ),
         )
+
+
+def _with_order[
+    T: Copyable & Deinitable, //
+](var data: List[T], nrows: Int, ncols: Int, order: String) -> Matrix[T]:
+    """Takes over a buffer whose elements lie in `order`."""
+    if order == "C":
+        return Matrix[T](data^, nrows, ncols)
+    return Matrix[T](data^, nrows, ncols, 1, nrows)
 
 
 @always_inline
@@ -121,7 +131,7 @@ def reshape[
         ValueError: If `nrows * ncols` differs from the size of `a`, or if
             `order` is neither "C" nor "F".
     """
-    comptime fn_name = "reshape(a, nrows, ncols, order)"
+    comptime fn_name = "reshape()"
     _check_order(order, fn_name)
     var size = a.nrows() * a.ncols()
     if nrows < 0 or ncols < 0 or nrows * ncols != size:
@@ -192,7 +202,7 @@ def reshape_view[
         ValueError: If `nrows * ncols` differs from the size of `a`, or if `a`
             is neither C- nor F-contiguous.
     """
-    comptime fn_name = "reshape_view(a, nrows, ncols)"
+    comptime fn_name = "reshape_view()"
     var size = a.nrows() * a.ncols()
     if nrows < 0 or ncols < 0 or nrows * ncols != size:
         raise ValueError(
@@ -288,11 +298,14 @@ def resize[
     """
     if nrows < 0 or ncols < 0:
         raise ValueError(
-            function="resize(a, nrows, ncols)",
+            function="resize()",
             message=String(
                 "A shape cannot be negative, got (", nrows, ", ", ncols, ")."
             ),
         )
+
+    if not shape_is_allocatable(nrows, ncols):
+        raise ValueError(function="resize()", message="The shape is too large.")
 
     var size = nrows * ncols
     var kept = min(size, a.nrows() * a.ncols())
@@ -340,19 +353,11 @@ def contiguous[
     var nrows = a.nrows()
     var ncols = a.ncols()
     var c_order = order == "C"
-    var row_stride = ncols if c_order else 1
-    var col_stride = 1 if c_order else nrows
     var data = List[T](capacity=nrows * ncols)
     for p in range(nrows * ncols):
         var i, j = _unravel(p, nrows, ncols, c_order)
         data.append(a[i, j].copy())
-    return Matrix[T](
-        buffer=data^,
-        nrows=nrows,
-        ncols=ncols,
-        row_stride=row_stride,
-        col_stride=col_stride,
-    )
+    return _with_order(data^, nrows, ncols, order)
 
 
 def reorder_layout[
@@ -383,7 +388,7 @@ def reorder_layout[
     if a.is_f_contiguous():
         return contiguous(a, "C")
     raise ValueError(
-        function="reorder_layout(a)",
+        function="reorder_layout()",
         message=(
             "A view that is neither C- nor F-contiguous has no layout to"
             " flip. Use `contiguous(a, order)` instead."
@@ -428,11 +433,13 @@ def broadcast_to[
     Raises:
         ValueError: If a dimension of `a` neither matches the target nor is 1.
     """
-    comptime fn_name = "broadcast_to(a, nrows, ncols)"
+    comptime fn_name = "broadcast_to()"
     if nrows < 0 or ncols < 0:
         raise ValueError(
             function=fn_name, message="A shape cannot be negative."
         )
+    if not shape_is_allocatable(nrows, ncols):
+        raise ValueError(function=fn_name, message="The shape is too large.")
 
     var row_stride: Int
     if a.nrows() == nrows:
@@ -488,9 +495,9 @@ def astype[
     target: DType,
     //,
     Target: Copyable & Deinitable,
-](a: MatrixView[Scalar[dtype], _]) raises -> Matrix[Scalar[target]] where (
-    Target == Scalar[target]
-):
+](a: MatrixView[Scalar[dtype], _]) raises Never -> Matrix[
+    Scalar[target]
+] where (Target == Scalar[target]):
     """Returns a C-contiguous copy of `a` with its elements cast to `target`.
 
     The cast is Mojo's `SIMD.cast`, so the usual rules apply: a float to an

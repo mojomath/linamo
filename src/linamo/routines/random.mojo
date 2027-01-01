@@ -17,6 +17,7 @@ from std.random import (
 
 from linamo.errors import ValueError
 from linamo.types.matrix import Matrix
+from linamo.utils.indexing import shape_is_allocatable
 
 
 def seed():
@@ -44,6 +45,8 @@ def _check_shape(nrows: Int, ncols: Int, function: String) raises:
                 "A shape cannot be negative, got ", nrows, "x", ncols, "."
             ),
         )
+    if not shape_is_allocatable(nrows, ncols):
+        raise ValueError(function=function, message="The shape is too large.")
 
 
 # `low` and `high` have dtypes of their own, separate from the element's.
@@ -95,7 +98,7 @@ def rand[
             or if the element type
             is an integer and a bound is not a whole number it can hold.
     """
-    comptime fn_name = "rand(nrows, ncols, low, high)"
+    comptime fn_name = "rand()"
     var lo = Float64(low)
     var hi = Float64(high)
     if lo > hi:
@@ -190,7 +193,7 @@ def randn[
         "`randn` needs a floating-point element type: a normal draw is not an"
         " integer. Use `rand` for random integers."
     )
-    comptime fn_name = "randn(nrows, ncols, mean, stddev)"
+    comptime fn_name = "randn()"
     # The generator draws in float64, so both are widened to it.
     var mean_ = Float64(mean)
     var stddev_ = Float64(stddev)

@@ -58,10 +58,12 @@ def test_in_place_operators_on_a_view() raises:
     w -= 1.0
     testing.assert_equal(a[1, 1], 11.0)
     w //= 2.0
+    testing.assert_equal(a[1, 1], 5.0)
     w %= 3.0
     testing.assert_equal(a[1, 1], 2.0)
     w += la.full[Float64](2, 3, 7.0)
     w //= la.full[Float64](2, 3, 2.0)
+    testing.assert_equal(a[1, 1], 4.0)
     w %= la.full[Float64](2, 3, 3.0)
     testing.assert_equal(a[1, 1], 1.0)
     _check_border(a)
@@ -292,6 +294,34 @@ def test_neg_can_be_assigned_to_its_operand() raises:
     var a = la.matrix[Float64]([[1, -2]])
     a = la.neg(a)
     testing.assert_equal(a[0, 1], 2)
+
+
+def test_set_one_row_or_column() raises:
+    var a = la.zeros[Float64](3, 3)
+    a.set(0, Slice(0, 3), 1.0)
+    a.set(Slice(1, 3), 2, 2.0)
+    a.view_mut().set(2, Slice(0, 2), 3.0)
+    a.view_mut().set(Slice(1, 2), 0, 4.0)
+    var expected = la.matrix[Float64]([[1, 1, 1], [4, 0, 2], [3, 3, 2]])
+    testing.assert_true(la.all(a == expected))
+    with testing.assert_raises(contains="cannot be negative"):
+        a.set(-1, Slice(0, 3), 1.0)
+    with testing.assert_raises(contains="Index 3"):
+        a.set(3, 0, 1.0)
+
+
+def test_smallest_step_of_a_slice() raises:
+    """`Int.min` cannot be negated, which gave a row outside the buffer."""
+    var a = la.ones[Float64](5, 5)
+    var v = a.view_mut(Slice(-9, 3, Int.min), Slice(0, 5))
+    testing.assert_equal(v.nrows(), 0)
+
+
+def test_neg_keeps_the_sign_of_zero() raises:
+    var a = la.zeros[Float64](1, 2)
+    testing.assert_equal(1 / (-a)[0, 0], Float64("-inf"))
+    testing.assert_equal(1 / (-a[:, :])[0, 1], Float64("-inf"))
+    testing.assert_equal(1 / la.neg(a)[0, 0], Float64("-inf"))
 
 
 def main() raises:

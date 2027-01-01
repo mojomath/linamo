@@ -69,8 +69,8 @@ def test_qr_keeps_a_nan_below_a_zero() raises:
 
 def test_svd_of_columns_of_very_different_size() raises:
     var s = la.svd(la.matrix[Float64]([[1e-155, 1.0], [1e-153, 0.0]]))[1].copy()
-    testing.assert_almost_equal(s[0], 1.0, rtol=1e-15)
-    testing.assert_almost_equal(s[1], 1e-153, rtol=1e-12)
+    testing.assert_almost_equal(s[0], 1.0, atol=0.0, rtol=1e-15)
+    testing.assert_almost_equal(s[1], 1e-153, atol=0.0, rtol=1e-12)
 
 
 def test_lstsq_with_one_row_too_few() raises:

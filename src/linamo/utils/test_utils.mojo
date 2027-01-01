@@ -14,7 +14,7 @@ from linamo.types.matrix_view import MatrixView
 
 
 def assert_matrices_equal[
-    dtype: DType = DType.float64
+    dtype: DType, //
 ](
     a: MatrixView[Scalar[dtype], _],
     b: MatrixView[Scalar[dtype], _],
@@ -39,7 +39,7 @@ def assert_matrices_equal[
 
 
 def assert_matrices_close[
-    dtype: DType = DType.float64
+    dtype: DType, //
 ](
     a: MatrixView[Scalar[dtype], _],
     b: MatrixView[Scalar[dtype], _],

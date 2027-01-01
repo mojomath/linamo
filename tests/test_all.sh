@@ -34,7 +34,8 @@ files=$(find tests -name "test_*.mojo" -type f | sort)
 
 failed=0
 # `mojo run` checks a function only when a test calls it. This checks them all.
-pixi run mojo precompile -I temp -o "$(mktemp -d)/linamo.mojoc" src/linamo || failed=1
+pixi run mojo precompile -I temp -o "$(mktemp -d)/linamo.mojoc" src/linamo ||
+    { echo "FAIL  src/linamo does not compile"; failed=1; }
 xargs -P "$JOBS" -n 1 bash -c 'run_one "$1"' _ <<< "$files" || failed=1
 bash ./tests/test_rejected.sh || failed=1
 

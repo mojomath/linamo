@@ -8,7 +8,9 @@ fit, one register, one element. Without the middle step a row of 31 elements
 would run entirely one by one.
 """
 
-from std.sys import CompilationTarget, simd_width_of
+from std.sys import CompilationTarget
+
+from linamo.utils.element import native_width
 
 comptime _REGISTERS = 16 if (
     CompilationTarget.has_neon() or CompilationTarget.has_avx512f()
@@ -38,7 +40,7 @@ def dot[
     dtype
 ]:
     """Returns the sum of `x[i] * y[i]`."""
-    comptime native = simd_width_of[dtype]()
+    comptime native = native_width[dtype]()
     var result = Scalar[dtype](0)
     var i = 0
     comptime for step in range(3):
@@ -62,7 +64,7 @@ def add_scaled[
     n: Int,
 ):
     """Adds `factor * x[i]` to `y[i]`."""
-    comptime native = simd_width_of[dtype]()
+    comptime native = native_width[dtype]()
     var i = 0
     comptime for step in range(3):
         comptime w = [_REGISTERS * native, native, 1][step]
@@ -85,7 +87,7 @@ def rotate[
     sn: Scalar[dtype],
 ):
     """Replaces `(x[i], y[i])` by `(cs x - sn y, sn x + cs y)`."""
-    comptime native = simd_width_of[dtype]()
+    comptime native = native_width[dtype]()
     var i = 0
     comptime for step in range(3):
         comptime w = [_REGISTERS // 2 * native, native, 1][step]

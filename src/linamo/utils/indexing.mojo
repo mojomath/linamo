@@ -20,6 +20,29 @@ def get_offset(
     return offset + row * row_stride + col * col_stride
 
 
+def shape_is_allocatable(nrows: Int, ncols: Int) -> Bool:
+    """Checks that the size in bytes of a matrix does not overflow an `Int`.
+
+    `List` does not check it, and would allocate too little memory. The limit
+    leaves room for elements of 64 bytes.
+    """
+    if nrows < 0 or ncols < 0:
+        return False
+    return ncols == 0 or nrows <= Int.max // 64 // ncols
+
+
+def element_count(nrows: Int, ncols: Int) -> Int:
+    """Returns `nrows * ncols`, and stops the program if that is no valid size.
+    """
+    debug_assert[assert_mode="safe"](
+        nrows >= 0 and ncols >= 0, "A shape cannot be negative"
+    )
+    debug_assert[assert_mode="safe"](
+        shape_is_allocatable(nrows, ncols), "The shape is too large"
+    )
+    return nrows * ncols
+
+
 @always_inline
 def indices_within_bounds(row: Int, col: Int, nrows: Int, ncols: Int) -> Bool:
     """Checks if the given row and column indices are within bounds."""
