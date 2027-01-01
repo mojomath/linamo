@@ -10,7 +10,7 @@ name = "linamo"
 platforms = ["osx-arm64", "linux-64"]
 preview = ["pixi-build"] # For the [package] tables below
 readme = "README.md"
-version = "0.4.0"
+version = "0.5.0"
 
 # The library as a conda package, which `.github/workflows/release_forge.yaml`
 # uploads to Mojo Forge. The package holds the source: a precompiled `.mojoc`

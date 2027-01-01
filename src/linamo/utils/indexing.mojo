@@ -24,11 +24,11 @@ def shape_is_allocatable(nrows: Int, ncols: Int) -> Bool:
     """Checks that the size in bytes of a matrix does not overflow an `Int`.
 
     `List` does not check it, and would allocate too little memory. The limit
-    leaves room for elements of 64 bytes.
+    leaves room for elements of 1024 bytes, more than any number type takes.
     """
     if nrows < 0 or ncols < 0:
         return False
-    return ncols == 0 or nrows <= Int.max // 64 // ncols
+    return ncols == 0 or nrows <= Int.max // 1024 // ncols
 
 
 def element_count(nrows: Int, ncols: Int) -> Int:

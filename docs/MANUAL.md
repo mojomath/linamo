@@ -23,7 +23,7 @@ This manual is also an online book at <https://linamo.mojo-lang.com>.
     - [A first program](#a-first-program)
     - [The element type is a type](#the-element-type-is-a-type)
   - [The rules in short](#the-rules-in-short)
-  - [The two types](#the-two-types)
+  - [The matrix types](#the-matrix-types)
   - [Creating matrices](#creating-matrices)
     - [Ranges, shapes copied from another matrix, and random values](#ranges-shapes-copied-from-another-matrix-and-random-values)
     - [Parsing a matrix from text](#parsing-a-matrix-from-text)
@@ -56,6 +56,7 @@ This manual is also an online book at <https://linamo.mojo-lang.com>.
     - [A function that writes](#a-function-that-writes)
     - [A function that returns a matrix](#a-function-that-returns-a-matrix)
     - [A function that returns a matrix and does not raise](#a-function-that-returns-a-matrix-and-does-not-raise)
+    - [A function that changes every element](#a-function-that-changes-every-element)
     - [A method that returns a view](#a-method-that-returns-a-view)
     - [A reduction of your own](#a-reduction-of-your-own)
   - [Shape and layout](#shape-and-layout)
@@ -82,10 +83,10 @@ This manual is also an online book at <https://linamo.mojo-lang.com>.
     - [Names of the fields](#names-of-the-fields)
     - [Constants of the printer](#constants-of-the-printer)
     - [Generating the symbol reference](#generating-the-symbol-reference)
-  - [NuMojo interoperability](#numojo-interoperability)
+  - [Appendix B: NuMojo interoperability](#appendix-b-numojo-interoperability)
     - [Contiguity is not required](#contiguity-is-not-required)
     - [The one rule: do not reallocate](#the-one-rule-do-not-reallocate)
-  - [Appendix B: what is not here yet](#appendix-b-what-is-not-here-yet)
+  - [Appendix C: what is not here yet](#appendix-c-what-is-not-here-yet)
 
 <!-- mdbook: end skip -->
 
@@ -104,7 +105,7 @@ Then add the package:
 pixi add linamo
 ```
 
-Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.4.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. Mojo Forge has v0.4.0 and later; for an earlier release, add the channel `https://repo.prefix.dev/modular-community` instead. To work from source, see [Install](../README.md#install) in the README.
+Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) come with it, and nothing needs to be added to the import path. Each release is pinned to one Mojo minor version (v0.4.0 and v0.5.0 to Mojo 1.3, v0.3.0 to Mojo 1.2, v0.2.0 to Mojo 1.1, v0.1.0 to Mojo 1.0) and pixi picks the one that matches. Mojo Forge has v0.4.0 and later; for an earlier release, replace `https://forge.mojolang.org` by `https://repo.prefix.dev/modular-community`. To work from source, see [Install](../README.md#install) in the README.
 
 ### A first program
 
@@ -140,9 +141,9 @@ MatrixView[float64] 1x2
 
 ### The element type is a type
 
-A matrix names its element type the way every other container does: `Matrix[Float64]`, `Matrix[Int32]`, `Matrix[la.bool_]`, just like `List[Float64]`. The scalar types have the names that Mojo gives them. The one exception is `la.bool_`, the element of a comparison mask, which is `Scalar[DType.bool]` and thus a different type from Mojo's `Bool`. The parameter defaults to `Float64` in most creation routines, so `la.zeros(2, 3)` is a matrix of `Float64`.
+A matrix names its element type the way every other container does: `Matrix[Float64]`, `Matrix[Int32]`, `Matrix[la.bool_]`, just like `List[Float64]`. The scalar types have the names that Mojo gives them. The one exception is `la.bool_`, the element of a comparison mask, which is `Scalar[DType.bool]` and thus a different type from Mojo's `Bool`. `zeros`, `ones`, `eye`, `rand` and `from_string` default to `Float64`, so `la.zeros(2, 3)` is a matrix of `Float64`. `matrix`, `full`, `arange` and `diag` take the type of the numbers that you pass, so `la.arange(0, 5)` is a matrix of `Int`.
 
-There are also two families of element types that are not Mojo scalars: the arbitrary-precision numbers from Decimo (see [Arbitrary-precision elements](#arbitrary-precision-elements)), and `la.CFloat64` and `la.CFloat32` for complex numbers (see [Complex elements](#complex-elements)). An operation exists for every element type that can do what the operation needs. For example, `sort` needs an order, and `svd` needs a square root. The full list is in [Which routines take which elements](#which-routines-take-which-elements).
+There are also two families of element types that are not Mojo scalars: the arbitrary-precision numbers from Decimo (see [Arbitrary-precision elements](#arbitrary-precision-elements)), and `la.CFloat64` and `la.CFloat32` for complex numbers (see [Complex elements](#complex-elements)). An operation exists for every element type that can do what the operation needs. For example, `sort` needs an order, and `svd` needs a square root. A table of them is in [Which routines take which elements](#which-routines-take-which-elements).
 
 When you pass a list, you can leave the element type out, and it is then taken from the list. However, `la.matrix([[1, 2], [3, 4]])` is a matrix of integers, and `solve`, `inv` or `mean` do not compile for one, because integer division truncates. Thus, it is safer to write `la.matrix[Float64]([[1, 2], [3, 4]])`, as the examples in this manual do.
 
@@ -162,7 +163,7 @@ Everything in square brackets is a decision that is yours to make, such as the e
 The first five rules are enough for most programs. If you break rule 3, 6 or 7, the compiler tells you; see [What this compile error means](#what-this-compile-error-means).
 
 <!-- mdbook: page file="two-types.md" -->
-## The two types
+## The matrix types
 
 | Type           | Owns its data | Writable                          | Cost to create |
 | -------------- | ------------- | --------------------------------- | -------------- |
@@ -190,7 +191,7 @@ In Python, `A[0:2, :]` of a NumPy array is also a view, but nothing in the code 
 | `full[T](nrows, ncols, fill_value)`                | one repeated value                            |
 | `eye[T](n)` / `identity[T](n)`                     | the `n x n` identity                          |
 | `diag[T](values)`                                  | a square matrix with `values` on the diagonal |
-| `diag(a)`                                          | the diagonal of `a`, as a `List`              |
+| `diag(a)`                                          | the diagonal of a square `a`, as a `List`     |
 | `smatrix[nrows, ncols, T](list_of_rows)`           | a `StaticMatrix`                              |
 | `empty[T](nrows, ncols)`                           | uninitialized storage of that shape           |
 | `zeros_like(a)` / `ones_like(a)`                   | zeros or ones shaped like `a`                 |
@@ -310,20 +311,7 @@ var F = la.from_string[la.BDec]("[[1.5], [2.5]]")
 var G = la.from_string[la.BInt]("[[170141183460469231731687303715884105728]]")
 ```
 
-For those types this is the short spelling of something you can always do by
-hand — `la.matrix[la.Dec128]([[la.Dec128("0.1"), la.Dec128("0.2")]])` builds
-the same matrix, one element at a time. What you cannot do is hand the routine
-a list of `Float64` and let the conversion happen: `Dec128` and `BDec` have no
-implicit constructor from one, deliberately, because it would round the literal
-to the nearest binary float before the element ever saw it and `0.1` would
-arrive as 0.1000000000000000055511151231257827. `la.Dec128(1.1)` is available
-if you want it, but it goes through `from_float` and inherits Float64's limits
-— decimo documents it as reliable to about 15 significant digits. Spelled from
-text, `0.1` is a tenth, and `la.sum` over `E` above is exactly `1`.
-
-`BInt` is capped the same way for a different reason: the integer in `G` is
-2^127, one past what any built-in width holds, so there is no literal type it
-could have passed through on the way in.
+You can also build such a matrix from its elements, as in `la.matrix[la.Dec128]([[la.Dec128("0.1"), la.Dec128("0.2")]])`. However, a list of `Float64` is not accepted, because `0.1` would be rounded to a binary number first and arrive as 0.1000000000000000055511151231257827. From text, `0.1` is a tenth, and `la.sum(E)` above is exactly `1`. In the same way, the integer in `G` is 2^127, which no built-in integer type can hold, so it has to come from text.
 
 <!-- mdbook: page file="printing.md" -->
 ## Printing a matrix
@@ -389,12 +377,7 @@ Matrix[BigDecimal] 1x1
 [[ 0.33333333… ]]
 ```
 
-Only digits after the decimal point are dropped, and the cut is marked. The
-integer part is never touched, so a printed magnitude is always the magnitude
-held: `la.from_string[la.BInt]("[[170141183460469231731687303715884105728]]")`
-prints all thirty-nine of its digits. The trailing `…` is what separates an
-abridged reading from a rounded value — nothing here silently reports a number
-it is not holding.
+Only digits after the decimal point are left out, and a `…` marks the place. The integer part is always printed in full: `la.from_string[la.BInt]("[[170141183460469231731687303715884105728]]")` prints all of its 39 digits.
 
 <!-- mdbook: page file="indexing.md" -->
 ## Indexing and slicing
@@ -443,14 +426,14 @@ copying one copies no elements.
 | `var v = b.view()`      | `MatrixView`                      | O(1)   |
 | `var v = b[a:b, c:d]`   | `MatrixView`                      | O(1)   |
 | `var v2 = v`            | `MatrixView`, handle copy         | O(1)   |
-| `var a = v.to_matrix()` | `Matrix`, materialised            | O(n*m) |
+| `var a = v.to_matrix()` | `Matrix`, a new one               | O(n*m) |
 
 `copy()` on a view returns another *view* of the same data. To copy the elements into a new matrix, use `to_matrix()`.
 
 <!-- mdbook: page file="operators.md" -->
 ## Operators
 
-`Matrix` and `MatrixView` have the same operators. The right operand is a matrix, a view or a number, with the two exceptions below, and the result is always a **new** `Matrix`:
+`Matrix` and `MatrixView` have the same operators. The right operand is a matrix, a view or a number, with the exceptions in the table, and the result is always a **new** `Matrix`:
 
 | Operator                    | Meaning                               | Right operand            |
 | --------------------------- | ------------------------------------- | ------------------------ |
@@ -459,11 +442,20 @@ copying one copies no elements.
 | `+` `-`                     | element-wise                          | matrix, view, number     |
 | `/`                         | divides every element                 | number only              |
 | `//` `%`                    | element-wise                          | matrix, view, number     |
+| `-A`                        | negates every element                 | none                     |
 | `<` `<=` `>` `>=` `==` `!=` | element-wise mask                     | matrix, view, number     |
 
 **`*` between two matrices is the matrix product, not the element-wise one.** This is different from NumPy, and on two square matrices the wrong one gives a wrong answer rather than an error. With a number on either side, `*` scales every element, as in `A * 2.0` and `2.0 * A`.
 
-Element-wise operations need two operands of the same shape and raise `ValueError` otherwise. There is no implicit broadcasting; use [`broadcast_to`](#shape-and-layout) to stretch an operand yourself.
+Element-wise operations need two operands of the same shape and raise `ValueError` otherwise. There is no implicit broadcasting; use [`broadcast_to`](#shape-and-layout) to stretch an operand yourself. For example, this subtracts from every column its mean:
+
+```mojo
+var centered = A - la.broadcast_to(la.mean(A, 0), A.nrows(), A.ncols())
+```
+
+Mojo does not convert an `Int` to a `Float64` by itself, and `nrows()` is an `Int`. Thus, write `A / Float64(A.nrows())`.
+
+The operators and `mul`, `div`, `pow`, `transpose`, `conj_transpose`, `astype`, `copy` and `to_matrix` are methods. Everything else, such as `sum`, `reshape` or `inv`, is a routine: `la.sum(A)`.
 
 ### Element-wise product, quotient and power
 
@@ -477,7 +469,7 @@ Element-wise operations need two operands of the same shape and raise `ValueErro
 
 Each also takes a number: `a.pow(2.0)` squares every element. An integer matrix raises `ValueError` on a negative power, which has no integer value; convert it with `astype` first.
 
-Note that `/` and `div` on an integer matrix truncate, as they do on Mojo's integers: `la.matrix([[1, 2]]) / 2` is `0 1`, where NumPy gives `0.5 1.0`. Convert with `astype` first if you need the fractions.
+`/`, `/=` and `div` do not compile for an integer matrix. In NumPy, `np.array([1, 2]) / 2` gives floating-point numbers, but a Mojo integer divided by an integer is again an integer, so the fractions would be lost without a word. Thus, write `A // 2` for the floor division, or `A.astype[Float64]() / 2.0` if you need the fractions. Floor division by zero gives 0 and no error.
 
 There is no `A / B` between two matrices, because it could mean the element-wise quotient or the solution of a linear system. Write `A.div(B)` for the first and [`la.solve`](#linear-algebra) for the second.
 
@@ -546,11 +538,7 @@ compile: write `ref m = d["x"]` and then `m += 1.0`.
 <!-- mdbook: page file="comparing.md" -->
 ## Comparing matrices
 
-Every comparison here is element-wise: it answers the question once per
-position and returns a `Matrix[Scalar[DType.bool]]` of the same shape. Nothing
-collapses that mask for you, because which collapse you want --- *all* of them,
-*any* of them, *where* are they --- is not something `==` can guess. The
-collapse is [a separate step](#reducing-a-mask-to-a-verdict).
+Every comparison is element-wise and returns a `Matrix[la.bool_]` of the same shape, which is called a mask. To ask whether *all* or *any* elements are true, reduce the mask with `la.all` or `la.any`; see [Reducing a mask to a verdict](#reducing-a-mask-to-a-verdict).
 
 ### Exact comparison
 
@@ -650,6 +638,14 @@ if la.all(A > 0.0):
 print(la.any(A < 0.0, 1))   # which rows hold a negative element
 ```
 
+A mask has no arithmetic, so `la.sum(mask)` does not compile. To count the true elements, convert it first:
+
+```mojo
+var above = A > 0.5
+print(la.sum(above.astype[Int64]()))      # how many elements are above 0.5
+print(la.sum(above.astype[Int64](), 0))   # the same for each column
+```
+
 <!-- mdbook: page file="mutating.md" title="Views and writing" -->
 ## Views and writing
 
@@ -683,8 +679,8 @@ block.set(5.0)
 block[0, 0] = 1.0
 block *= 2.0
 
-var last = A.view_mut(3, Slice(0, 4))   # one row; `view_mut(rows, j)` is a column
-last.set(7.0)
+A.set(3, Slice(0, 4), 7.0)             # a part of one row
+A.set(Slice(0, 2), 0, 8.0)             # a part of one column
 
 for row in A.rows_mut():     # each row is a writable 1 x 4 view
     row[0, 0] = -1.0
@@ -838,6 +834,10 @@ the lanes that hold a NaN and leaves the others alone.
 
 Reducing an empty matrix gives zero for `sum` and one for `prod`; `min` and
 `max` raise `ValueError`, because there is no answer to give.
+
+The result has the element type of the matrix. NumPy widens small integers in a sum, and Linamo does not, so the sum of an `Int8` or `UInt8` matrix can wrap around. Convert it first, as in `la.sum(A.astype[Int64]())`.
+
+`argmin` and `argmax` along an axis give `Int64` elements, while an index is an `Int`. Thus, write `A[Int(best[0, 0]), 0]`.
 
 All of these accept a `Matrix` or a `MatrixView` — including a strided one —
 and a routine that works on `A` works unchanged on `A[0:4:2, 1:5:2]`. To sort only a part of a matrix in place, pass a writable view, as in `la.sort_inplace(A.view_mut(0, Slice(0, 3)), 1)`.
@@ -1008,6 +1008,25 @@ def main() raises:
 
 You may wonder why this is needed. A function that cannot raise builds its result directly in the variable that it is assigned to. In `A = shifted(A)` that variable is the matrix the function is still reading, so the compiler refuses the call. With `raises Never`, or if the function raises, the result is first built elsewhere and then moved into `A`. The routines and operators of Linamo are declared in the same way.
 
+### A function that changes every element
+
+There are no routines such as `exp`, `log`, `sqrt` or `abs` for a whole matrix yet. Write the loop with the functions of Mojo's standard library:
+
+```mojo
+import linamo as la
+from std.math import exp
+
+def sigmoid(a: la.ReadView[Float64, _]) raises -> la.Matrix[Float64]:
+    var result = la.zeros[Float64](a.nrows(), a.ncols())
+    for i in range(a.nrows()):
+        for j in range(a.ncols()):
+            result[i, j] = 1.0 / (1.0 + exp(-a[i, j]))
+    return result^
+
+def main() raises:
+    print(sigmoid(la.matrix[Float64]([[0.0, 1.0]])))
+```
+
 ### A method that returns a view
 
 A view has the origin of its matrix in its type, and `type_of` spells it for you. In the following example, a struct gives out a part of the matrix that it holds:
@@ -1032,6 +1051,8 @@ def main() raises:
     d.features_mut().set(0.0)
     print(d.features())
 ```
+
+A function that returns a view of its argument `a: la.ReadView[Float64, _]` is declared with `-> type_of(a)`.
 
 ### A reduction of your own
 
@@ -1063,7 +1084,7 @@ def add_square(acc: Float64, x: Float64) -> Float64:
 
 def main() raises:
     var A = la.matrix[Float64]([[1.0, 2.0], [3.0, 4.0]])
-    print(la.fold[func=add_square](A.view(), 0.0))  # 30.0
+    print(la.fold[func=add_square](A, 0.0))  # 30.0
 ```
 
 <!-- mdbook: page file="shape-and-layout.md" -->
@@ -1082,12 +1103,12 @@ Shape and layout are readable at any time:
 | `nrows()`, `ncols()`           | the shape                                 |
 | `size()`                       | `nrows() * ncols()`                       |
 | `len(m)`                       | `nrows()`, to agree with iteration        |
-| `row_stride()`, `col_stride()` | the distance in memory between neighbours |
+| `row_stride()`, `col_stride()` | the distance in memory between neighbors  |
 | `offset()`                     | where the view starts in the buffer       |
 | `is_c_contiguous()`            | dense and row-major                       |
 | `is_f_contiguous()`            | dense and column-major                    |
-| `is_row_contiguous()`          | neighbours along a row are adjacent       |
-| `is_col_contiguous()`          | neighbours down a column are adjacent     |
+| `is_row_contiguous()`          | neighbors along a row are adjacent        |
+| `is_col_contiguous()`          | neighbors down a column are adjacent      |
 
 A slice with a step, or a block of a larger matrix, is usually neither C- nor F-contiguous. Every routine accepts it. The kernels test the layout once and take a slower path if they must, so only the speed changes.
 
@@ -1109,7 +1130,7 @@ A slice with a step, or a block of a larger matrix, is usually neither C- nor F-
 var A = la.matrix[Float64]([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
 
 var R = la.reshape(A, 3, 2)          # copies
-var V = la.reshape_view(A.view(), 3, 2)  # no copy, shares A's buffer
+var V = la.reshape_view(A, 3, 2)  # no copy, shares A's buffer
 var F = la.flatten(A)                # 1 x 6
 var C = la.contiguous(A[0:2:1, 0:3:2], "C")  # densify a strided view
 var I = la.astype[Int32](A)    # truncates towards zero
@@ -1203,12 +1224,14 @@ smallest singular value and `"nuc"`, the nuclear norm, is their sum. These
 three call `svd`, so they need a floating-point or complex matrix and cost far
 more than the others. A NaN anywhere gives NaN, as in NumPy.
 
+Note that a row such as `A[0, :]` is a `1 x n` matrix, on which `"1"` and `"inf"` change places: `la.norm(row, "1")` is the largest absolute value, and `la.norm(row, "inf")` is their sum.
+
 ```mojo
 var M = la.matrix[Float64]([[1.0, -2.0, 3.0], [-4.0, 5.0, -6.0]])
 print(la.norm(M))         # 9.539392014169456, sqrt(91)
 print(la.norm(M, "1"))    # 9.0, the largest column sum
 print(la.norm(M, "inf"))  # 15.0, the largest row sum
-print(la.norm(M, "2"))    # 9.508032000695726, the largest singular value
+print(la.norm(M, "2"))    # about 9.50803, the largest singular value
 ```
 
 `svd` follows `numpy.linalg.svd`: `A = U @ diag(S) @ Vh`, with the singular
@@ -1268,9 +1291,9 @@ print(la.matrix_rank(R, tol=2.0))   # 1: only the largest singular value
 otherwise the `n x m` matrix for which `pinv(A) @ b` is the least-squares
 solution of `A x = b` of the smallest length. It is defined for any shape and
 any rank, so it takes over where `solve` raises and where `lstsq` needs full
-column rank. Singular values not greater than `rcond` times the largest are
-treated as zero; `rcond` defaults to `max(m, n)` times the machine epsilon,
-the relative threshold `matrix_rank` uses. NumPy's `pinv` defaults to the
+column rank. Singular values not greater than `rtol` times the largest are
+treated as zero; `rtol` defaults to `max(m, n)` times the machine epsilon,
+the relative threshold `matrix_rank` uses. It is at most the square root of the epsilon, which matters only for very large narrow matrices. NumPy's `pinv` defaults to the
 fixed `1e-15`, so the two can differ on a matrix with a singular value between
 the two cutoffs.
 
@@ -1333,6 +1356,8 @@ If the row is contiguous (`col_stride() == 1`), this is a single vector instruct
 <!-- mdbook: page file="numpy.md" -->
 ## NumPy interoperability
 
+NumPy is not installed with Linamo. Add it with `pixi add numpy`.
+
 ```mojo
 import linamo as la
 from std.python import Python
@@ -1345,7 +1370,7 @@ def main() raises:
     var back = la.to_numpy(A)             # Linamo -> NumPy
 ```
 
-Both directions **copy**. The input array must be 2-D and non-empty, and the
+Both directions **copy**. The input array must be 2-D and non-empty, so write `arr.reshape(-1, 1)` for a 1-D one, and the
 results are always C-contiguous regardless of the source's layout. The dtype is
 not inferred from the array — name it as a parameter, and NumPy converts the
 values to it, so `from_numpy[Int32]` drops the fractions of a float array
@@ -1355,7 +1380,7 @@ dtype that NumPy does not have, such as `Int128`, raises.
 There is no `to_ndarray` for NuMojo. NuMojo's own `Matrix` type is gone, and
 reproducing its N-dimensional array here would mean depending on it. You do not
 need one to use Linamo on a NuMojo array, though — see
-[NuMojo interoperability](#numojo-interoperability), which borrows the array's
+[NuMojo interoperability](#appendix-b-numojo-interoperability), which borrows the array's
 buffer instead of copying it.
 
 <!-- mdbook: page file="errors.md" -->
@@ -1379,7 +1404,7 @@ The file and line are those of the place in Linamo that raised.
 |                     | a matrix is singular or not positive definite     |
 | `IndexError`        | an index or a SIMD run leaves the matrix          |
 
-Decimo raises errors of its own, for example `ZeroDivisionError` if a `Decimal` is divided by zero. Dividing a floating-point number by zero gives an infinity or a NaN, as in NumPy.
+Decimo raises errors of its own, for example `ZeroDivisionError` if a `Decimal` is divided by zero. Linamo raises the same for a complex number. Dividing a floating-point number by zero gives an infinity or a NaN, as in NumPy.
 
 These are constructor *functions* returning a plain `Error`, not distinct
 types, so catching is `except e:` and inspection is on the message.
@@ -1393,14 +1418,17 @@ Mojo's messages about origins and overloads can be long. The following table lis
 | The message contains | Typical cause | What to write |
 | --- | --- | --- |
 | `use of invalidated interior reference` | A view, a row or a reference to an element is used after its matrix was changed as a whole. | Slice again after the change; see [How long a view is valid](#how-long-a-view-is-valid). |
-| `expression must be mutable in assignment` | `v[i, j] = x` on a read-only view, or on a row from `rows()`. | Take the view from `view_mut`, the row from `rows_mut`. |
+| `expression must be mutable in assignment` | `v[i, j] = x` on a read-only view, or on a row from `rows()`. Also `A[0, :] = x`. | Take the view from `view_mut`, the row from `rows_mut`. `A.set(0, Slice(0, A.ncols()), x)` |
 | `expression must be mutable for in-place operator destination` | `row += 1.0` where `row` is a loop variable or an argument without `var`, or `A.view_mut(r, c) += 1.0`. | `for var row in A.rows_mut():`, `var target: la.WriteView[...]`, `var w = A.view_mut(r, c)` and then `w += 1.0`. |
 | `no matching method in call to '__iadd__'` or `'set'` | `+=` or `set` on a read-only view. | The same. |
 | `invalid call to 'rows_mut': violated constraint` or `no matching method in call to 'view_mut'` | A `_mut` method on a read-only view, or on a matrix that is a plain argument. | Take the argument as `mut` or as `la.WriteView`. |
 | `aliasing values passed mutably to 'self' argument` | The matrix is written and read in one call, as in `A += A[:, :]`, or `w /= w[0, 0]` on a writable view. | Copy one side first: `A += A[:, :].to_matrix()`, or `var pivot = w[0, 0]`. |
 | `aliasing values passed immutably to 'a' argument and constructed as a result` | `A = f(A[:, :])` with a function of yours that does not raise. | Declare `f` as `raises Never`. |
-| `cannot be implicitly copied` | `var B = A`, or a matrix taken out of a tuple or a list. | `A.copy()` to copy it, `A^` to move it. |
-| `the SIMD type must be floating point` | A fraction beside an integer matrix, as in `K * 2.0`, or `isclose` on integers. | `K.astype[Float64]() * 2.0` |
+| `cannot be implicitly copied` | `var B = A`, or a matrix taken out of a tuple or a list. | `A.copy()` to copy it, `A^` to move it. Unpack a tuple, as in `var Q, R = la.qr(A)`. |
+| `cannot be converted from 'Int' to 'Float64'` | An `Int`, such as `A.nrows()`, beside floating-point numbers. | `Float64(n)` |
+| `value has no attribute 'T'` | `A.T` | `A.transpose()` |
+| `the SIMD type must be floating point` | A fraction beside an integer matrix, as in `K * 2.0`, `1.0 / n` with an `Int`, or `isclose` on integers. | `K.astype[Float64]() * 2.0`, `1.0 / Float64(n)` |
+| `` `/` does not take integers `` | `/`, `/=` or `div` on an integer matrix. | `A // 2`, or `A.astype[Float64]() / 2.0` |
 | `This routine divides, and integer division truncates` | `inv`, `solve`, `det` and similar on integers. | `la.inv(A.astype[Float64]())` |
 | `no matching function in call to` or `invalid call to` | An element type that the routine does not support, for example `la.max` or `la.sort` on complex numbers. | See the notes below the message: each lists a candidate and why it does not fit. |
 
@@ -1486,10 +1514,7 @@ uses:
 | `Decimal128` | `Dec128`   | 128-bit exact decimal                         |
 | `Rational`   | `Frac`     | exact fraction of two `BInt`                  |
 
-Decimo's `BigUInt` and `BigFloat` are deliberately not re-exported.
-They do not conform to `Numeric`, so a matrix of them would have no arithmetic,
-and naming them here would promise one. Import them from `decimo` directly if
-you want to store them.
+Decimo's `BigUInt` and `BigFloat` are not re-exported. `BigUInt` does not conform to `Numeric`, so a matrix of it can store numbers but has no arithmetic. `BigFloat` conforms to `Numeric`. Import them from `decimo` directly if you need them.
 
 ### Which routines take which elements
 
@@ -1497,10 +1522,10 @@ A "yes" stands for every type in the column. The scalars are Mojo's own types, s
 
 | Routines | Scalars | `BInt` | `Decimal`, `Dec128` | `Rational` | Complex |
 | --- | --- | --- | --- | --- | --- |
-| `+`, `-`, `*`, `@`, `==`, `!=`, `+=`, `-=`, `*=`, `sum`, `trace`, `issymmetric` | yes | yes | yes | yes | yes |
-| `norm` | see below | see below | yes | no | yes |
+| `+`, `-`, `-A`, `*`, `@`, `==`, `!=`, `+=`, `-=`, `*=`, `sum`, `trace`, `issymmetric` | yes | yes | yes | yes | yes |
+| `norm` | see below | see below | see below | no | yes |
 | `matrix`, `zeros`, `ones`, `full`, `eye`, `diag`, `from_string`, `reshape`, `flatten`, `transpose`, `contiguous`, `broadcast_to` | yes | yes | yes | yes | yes |
-| `/`, `div` | integers truncate | truncates | yes | yes | yes |
+| `/`, `/=`, `div` | floating-point | no | yes | yes | yes |
 | `det`, `matrix_power` | see below | yes | yes | yes | yes |
 | `lu`, `solve`, `solve_lu`, `inv` | floating-point | no | yes | yes | yes |
 | `mean`, `variance`, `cov` | floating-point | no | yes | yes | yes |
@@ -1508,9 +1533,9 @@ A "yes" stands for every type in the column. The scalars are Mojo's own types, s
 | `cholesky`, `qr`, `lstsq`, `svd`, `cond`, `matrix_rank`, `pinv` | floating-point | no | no | no | yes |
 | `sort`, `sort_inplace`, `argsort`, `argmin`, `argmax` | yes | yes | yes | yes | no |
 | `<`, `<=`, `>`, `>=`, `min`, `max`, `prod`, `cumsum`, `cumprod`, `all`, `any` | yes | no | no | no | no |
-| `//`, `%`, `pow`, `logical_*`, `isclose`, `allclose`, `astype`, `resize`, `arange`, `linspace`, `rand`, `randn`, `load`, `store` | yes | no | no | no | no |
+| `//`, `%`, `pow`, `logical_*`, `isclose`, `allclose`, `astype`, `resize`, `arange`, `linspace`, `rand`, `randn`, `load`, `store`, `empty`, `fold`, `apply_along_axis`, `from_numpy`, `to_numpy`, `assert_matrices_equal`, `assert_matrices_close` | yes | no | no | no | no |
 
-`det` does not compile over the integer dtypes. `matrix_power` does, for an exponent that is not negative. `isclose`, `allclose`, `linspace` and `randn` need a floating-point type, and `"fro"`, the default of `norm`, does not take integers or `BInt`, as it needs a square root.
+`det` does not compile over the integer dtypes. `matrix_power` does, for an exponent that is not negative. `isclose`, `allclose`, `linspace` and `randn` need a floating-point type, and `"fro"`, the default of `norm`, does not take integers or `BInt`, as it needs a square root. `"2"`, `"-2"` and `"nuc"` are only for floating-point and complex elements. A mask, whose elements are `la.bool_`, has no arithmetic.
 
 `all(a == b)` works for every element type, because a mask has scalar elements. There is no conversion from a matrix of scalars to one of these types. Build the new matrix element by element, or from text.
 
@@ -1547,6 +1572,8 @@ la.cholesky(h)         # A = L L^H, on a Hermitian positive-definite h
 la.qr(a)               # a unitary Q, not merely an orthogonal one
 ```
 
+In a list, every element has to be a complex number, as in `la.matrix[CFloat64]([[CFloat64(1, 2), CFloat64(3)]])`. Plain numbers such as `[[1.0, 0.0]]` are not accepted.
+
 Two names, and two shorter ones:
 
 | Long name        | Short name | What it is             |
@@ -1565,7 +1592,7 @@ Beyond the arithmetic, an element carries `re()`, `im()`, `conj()`, `norm()`,
 type, and a magnitude is real, so `|3+4i|` would be `5.0+0.0i`. Use `norm()`.
 
 The component dtype must be floating-point. The quotient of two Gaussian
-integers is not a Gaussian integer, so an integral component could not honour
+integers is not a Gaussian integer, so an integral component could not honor
 `Numeric.__truediv__`.
 
 ### Writing a complex literal
@@ -1638,7 +1665,7 @@ those make.
 
 `StaticMatrix[T, num_rows, num_cols]` carries its shape in its type and stores
 its elements in a `SIMD` register buffer rather than on the heap. Nothing is
-allocated, and the shape is known to the optimiser.
+allocated, and the shape is known to the optimizer.
 
 ```mojo
 var S = la.smatrix[2, 3, Float64]([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -1654,7 +1681,7 @@ fixed-size matrices — the 2×2, 3×3 and 4×4 of geometry — rather than larg
 ones. It is also why `is_c_contiguous()` is False unless `num_cols` is already
 a power of two: the row stride is the padded width, not `num_cols`.
 
-`StaticMatrix` is the least developed of the three types. It has the shape and layout queries, element reads, printing, `+`, `@`, and `*`, `mul` and `div`. It does not have the other operators, element writes, slicing, or any of the routines. Use `Matrix` for anything beyond small fixed-size storage.
+`StaticMatrix` is the least developed of the three types. It has the shape and layout queries, element reads, printing, `+`, `-`, `@`, and `*`, `mul` and `div`. As for a `Matrix`, `*` is the matrix product. No operator takes a number. It does not have the other operators, element writes, slicing, or any of the routines. Use `Matrix` for anything beyond small fixed-size storage.
 
 ### Crossing over to `Matrix`
 
@@ -1754,7 +1781,7 @@ pixi run mojo doc -I src src/linamo -o api.json
 This collects every docstring of the package in one JSON file.
 
 <!-- mdbook: page file="numojo.md" -->
-## NuMojo interoperability
+## Appendix B: NuMojo interoperability
 
 Linamo does not depend on NuMojo and ships no bridge, but it does not need one.
 `MatrixView` is parametric over its origin and holds nothing but a `Span`, a
@@ -1872,14 +1899,13 @@ as the view lives.** Read it, write through it, but do not resize it, and let
 the view die before the array does.
 
 <!-- mdbook: page file="not-here-yet.md" -->
-## Appendix B: what is not here yet
+## Appendix C: what is not here yet
 
 This manual documents what exists. The
 [roadmap](ROADMAP.md) tracks what does not; the larger gaps as of this writing
 are:
 
-- **Element-wise mathematics**: the trigonometric and hyperbolic functions,
-  `round`, and the infinity predicates `isposinf` / `isneginf`.
+- **Element-wise mathematics**: `exp`, `log`, `sqrt`, `abs`, `round`, the trigonometric and hyperbolic functions, and the predicates `isnan`, `isposinf` and `isneginf`.
 - **Linear algebra**: eigenvalues and eigenvectors.
 
 Each of these only *adds* a signature, so none of them will change anything

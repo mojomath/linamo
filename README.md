@@ -2,7 +2,7 @@
 
 Linear algebra for Mojo, specialized for two-dimensional matrices.
 
-[![Version](https://img.shields.io/badge/version-v0.4.0-blue)](https://github.com/mojomath/linamo/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/version-v0.5.0-blue)](https://github.com/mojomath/linamo/releases/tag/v0.5.0)
 [![Mojo](https://img.shields.io/badge/mojo-1.3.0-orange)](https://docs.modular.com/mojo/manual/)
 [![pixi](https://img.shields.io/badge/pixi%20add-linamo-purple)](https://prefix.dev/channels/mojo-forge/packages/linamo)
 [![Manual](https://img.shields.io/badge/user%20manual-linamo.mojo--lang.com-green)](https://linamo.mojo-lang.com)
@@ -45,14 +45,14 @@ Below are some differences between **Linamo** (this package) and **NuMojo** (a g
 | **Primary goal**         | Linear algebra & matrix computation                          | General-purpose ndarray / tensor computing         |
 | **Supported dimensions** | 2D only (matrices)                                           | Arbitrary dimensions (N-D arrays)                  |
 | **Core abstraction**     | Matrix as a mathematical object                              | N-dimensional array container                      |
-| **Element types**        | Any Mojo scalar, plus `BInt` / `Decimal` / complex           | `DType` scalars (`NDArray[dtype: DType]`)          |
+| **Element types**        | Any Mojo scalar, plus `BInt` / `Decimal` / `Rational` / complex | `DType` scalars (`NDArray[dtype: DType]`)          |
 | **Target domain**        | BLAS / LAPACK style workflows                                | NumPy-style scientific computing                   |
 | **Storage model**        | Matrix-specific storage (row/col strides)                    | Generic strided N-D storage                        |
 | **Static shapes**        | `StaticMatrix`, for small fixed-size matrices                | Not a primary focus                                |
 | **View semantics**       | Safe read-only + mutable views                               | General slicing & broadcasting                     |
 | **Indexing model**       | Strict matrix indexing (row, col)                            | N-dimensional indexing                             |
-| **Negative indexing**    | Not supported (explicit & safe)                              | Typically supported                                |
-| **Broadcasting**         | Minimal / linear-algebra oriented                            | Full NumPy-style broadcasting                      |
+| **Negative indexing**    | In slices only                                               | Typically supported                                |
+| **Broadcasting**         | Explicit, with `broadcast_to`                                | Full NumPy-style broadcasting                      |
 | **Specialized kernels**  | Matmul / decompositions / solvers                            | Elementwise & tensor ops                           |
 | **Performance focus**    | SIMD & BLAS-style kernels                                    | Generic tensor operations                          |
 | **API philosophy**       | Mathematical clarity & safety                                | Flexibility & generality                           |
@@ -84,9 +84,9 @@ channels = ["https://conda.modular.com/max", "conda-forge", "https://forge.mojol
 pixi add linamo
 ```
 
-That brings in Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) as dependencies, and `import linamo as la` then works with no import path to set.
+That brings in Mojo, MAX and [Decimo](https://github.com/forfudan/decimo) as dependencies, and `import linamo as la` then works with no import path to set. `from_numpy` and `to_numpy` also need `pixi add numpy`. Linamo runs on macOS with Apple silicon and on Linux x86-64.
 
-Each Linamo release is pinned to one Mojo minor version: v0.4.0 needs Mojo 1.3, v0.3.0 Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0. pixi picks the one that matches the Mojo in your environment. Mojo Forge has v0.4.0 and later; for an earlier release, add the channel `https://repo.prefix.dev/modular-community` instead.
+Each Linamo release is pinned to one Mojo minor version: v0.4.0 and v0.5.0 need Mojo 1.3, v0.3.0 Mojo 1.2, v0.2.0 Mojo 1.1, and v0.1.0 Mojo 1.0. pixi picks the one that matches the Mojo in your environment. Mojo Forge has v0.4.0 and later; for an earlier release, replace `https://forge.mojolang.org` by `https://repo.prefix.dev/modular-community`.
 
 ### From source
 
@@ -99,12 +99,11 @@ pixi install
 pixi run test
 ```
 
-A program outside the repository compiles against the source tree with the
-source directory on the import path, and `temp/` beside it:
+A program outside the repository compiles in the environment of the repository, with the source directory and `temp/` on the import path:
 
 ```bash
 LINAMO=/path/to/linamo
-mojo run -I $LINAMO/src -I $LINAMO/temp my_program.mojo
+pixi run --manifest-path $LINAMO/pixi.toml mojo run -I $LINAMO/src -I $LINAMO/temp my_program.mojo
 ```
 
 Or precompile Linamo once and point at the artifact, which is what a build
@@ -112,7 +111,7 @@ that imports it repeatedly should do:
 
 ```bash
 pixi run pack                                     # writes tests/linamo.mojoc
-mojo run -I $LINAMO/tests -I $LINAMO/temp my_program.mojo
+pixi run --manifest-path $LINAMO/pixi.toml mojo run -I $LINAMO/tests -I $LINAMO/temp my_program.mojo
 ```
 
 Decimo is not optional --- the matrix types name `decimo.Numeric`, so no part of Linamo compiles without it --- but it is an ordinary workspace dependency, so `pixi install` puts it on the import path and `temp/` is normally empty. `pixi run decimo` is what confirms that, and it is also the escape hatch: set `DECIMO_PATH` to a local checkout, or `LINAMO_DECIMO=git` to build the pinned upstream commit, and it precompiles Decimo into `temp/`, which is why `-I temp` is on both lines above. Every pixi task in this repository depends on that step, so inside the checkout it needs no separate command.
@@ -172,7 +171,7 @@ def main() raises:
 
 ### Arbitrary-precision elements
 
-A matrix is parameterised on an element *type*, so
+A matrix is parameterized on an element *type*, so
 [Decimo](https://github.com/forfudan/decimo)'s exact numbers go in the brackets
 where `Float64` would. The operators and routines keep their names; only the
 arithmetic underneath differs. What changes is the range: `BInt` has no width
@@ -365,9 +364,10 @@ linamo
     ├── matrix/                   # Matrix creation, indexing, lifecycle, str
     ├── matrix_view/              # View slicing, view-on-view
     ├── static_matrix/            # StaticMatrix tests
-    ├── bignum/                   # Matrices of BigInt, BigDecimal, Decimal128
+    ├── bignum/                   # Matrices of BInt, Decimal, Dec128, Rational
     ├── complex/                  # Matrices of CFloat64, CFloat32
-    └── routines/                 # creation, linalg, math, decompositions
+    ├── routines/                 # creation, linalg, math, decompositions
+    └── utils/                    # formatting, element types
 ```
 
 ## Requirements

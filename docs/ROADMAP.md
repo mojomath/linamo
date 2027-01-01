@@ -4,7 +4,7 @@ Linamo development roadmap. Phases are prioritized for use as the linear
 algebra foundation of [stamojo](https://github.com/mojomath/stamojo) (a
 statistical modeling library, similar to statsmodels).
 
-Last reviewed: **2026-12-31**
+Last reviewed: **2027-01-01**
 
 - [Phase 0 — Core Types \& Basic Operations](#phase-0--core-types--basic-operations)
 - [Phase 1 — Matrix Fundamentals](#phase-1--matrix-fundamentals)
@@ -455,7 +455,7 @@ without them the opening moves of a session do not close.
 **Deferred, not yet scheduled.** Each of these only *adds* a signature, so
 shipping them later breaks nothing that 0.1.0 users will have written. Deferred
 from 0.1.0 on 2026-08-19; v0.2.0 and v0.3.0 were toolchain releases and did
-not take them up, and v0.4.0 did not either.
+not take them up, and v0.4.0 and v0.5.0 did not either.
 
 | Item                                                          | Module                | Status |
 | ------------------------------------------------------------- | --------------------- | ------ |
@@ -1375,4 +1375,8 @@ call site keeps it.
 |            | decompositions run on shared SIMD kernels. 951 tests, zero   |
 |            | warnings.                                                     |
 | 2026-12-31 | `la.Rational` is exported: decimo's fractions conform to      |
-|            | `Numeric` since decimo v0.16.0. 957 tests, zero warnings.     |
+|            | `Numeric` since decimo v0.16.0. 989 tests, zero warnings.     |
+| 2027-01-01 | v0.5.0 prepared, still for Mojo 1.3.0: fixes to wrong         |
+|            | results, one interface for matrices and views, faster         |
+|            | eliminations, decompositions and reductions, `cond`,          |
+|            | `matrix_rank`, `pinv` and `la.Rational`.                      |
