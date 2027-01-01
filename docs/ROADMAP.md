@@ -1374,3 +1374,5 @@ call site keeps it.
 |            | scalar, exact and complex elements, and the reductions and    |
 |            | decompositions run on shared SIMD kernels. 951 tests, zero   |
 |            | warnings.                                                     |
+| 2026-12-31 | `la.Rational` is exported: decimo's fractions conform to      |
+|            | `Numeric` since decimo v0.16.0. 957 tests, zero warnings.     |

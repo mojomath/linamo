@@ -13,6 +13,7 @@ This is a list of changes for the Linamo package.
 1. A writable view has the methods of a matrix that write: `set`, `store`, the in-place operators, `view_mut`, `rows_mut` and `cols_mut`, as in `A.view_mut(Slice(0, 2), Slice(0, 2)).set(1.0)`. They do not compile on a read-only view. `sort_inplace` takes a writable view as well as a matrix.
 1. `A[i, :]` and `A[:, j]` give a row or a column as a view, and `A.view_mut(i, cols)` and `A.view_mut(rows, j)` give a writable one.
 1. **`ReadView`** and **`WriteView`** name the arguments of your own functions: `a: la.ReadView[Float64, _]` accepts a matrix and any view, `var target: la.WriteView[Float64, _]` a writable view.
+1. **`la.Rational`** (also `la.Frac`), the fractions of Decimo, is an element type. `lu`, `det`, `solve` and `inv` are exact over it.
 1. `==` and `!=`, and `+=`, `-=`, `*=` and `/=`, work on `BInt`, `Decimal`, `Dec128` and complex matrices.
 1. Every public routine is reached as `la.<name>`, now also `add`, `sub`, `floordiv`, `mod`, `neg`, `matmul` and the six comparisons.
 1. The second operand of an element-wise routine can be a number, as in `la.isclose(A, 0.0)`.

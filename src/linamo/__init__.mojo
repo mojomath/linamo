@@ -20,10 +20,9 @@ a matrix does not store."""
 # Decimo's arbitrary-precision numbers, and the trait they conform to. These
 # are exactly the element types that carry their own arithmetic: `Matrix[BInt]`
 # adds, multiplies and multiplies-out with the same operators a
-# `Matrix[Float64]` uses. Decimo's other types (`BigUInt`, `Rational`,
-# `BigFloat`) are deliberately absent --- they do not conform to `Numeric`, so
-# a matrix of them would have no arithmetic, and re-exporting them here would
-# promise one.
+# `Matrix[Float64]` uses. Decimo's other types (`BigUInt`, `BigFloat`)
+# are deliberately absent --- they do not conform to `Numeric`, so a matrix of
+# them would have no arithmetic, and re-exporting them here would promise one.
 from decimo import (
     Numeric,
     Parsable,
@@ -34,6 +33,8 @@ from decimo import (
     Decimal,
     Decimal128,
     Dec128,
+    Rational,
+    Frac,
     RoundingMode,
     ROUND_DOWN,
     ROUND_HALF_UP,

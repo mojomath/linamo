@@ -24,6 +24,7 @@ from linamo import (
     ComplexFloat64,
     Conjugable,
     Decimal128,
+    Frac,
     Numeric,
     Parsable,
     RoundingMode,

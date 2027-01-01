@@ -27,6 +27,7 @@ A matrix takes any element **type** rather than a `DType`, so the same operators
 | `Float64`, `Int32`, ... | Any Mojo scalar, with SIMD kernels                     |
 | `BInt`                  | Arbitrary-precision integer, with no width to overflow |
 | `Decimal`, `Dec128`     | Base-ten decimals, so `0.1 + 0.2` is `0.3`             |
+| `Rational`              | Fractions, so solving a linear system is exact         |
 | `CFloat64`, `CFloat32`  | Complex numbers, with a full set of decompositions     |
 
 `la.matrix[Float64]` and `la.matrix[BInt]` differ only in the brackets. The exact types come from [Decimo](https://github.com/forfudan/decimo) and are re-exported, so reaching for one costs no second import -- see [Arbitrary-precision elements](#arbitrary-precision-elements) and [Complex elements](#complex-elements).

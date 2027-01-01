@@ -883,7 +883,7 @@ row and column for a floating-point type, as in NumPy, and raises for a
 `Decimal` one.
 
 The element type must be able to divide, so a floating-point matrix, a
-`Decimal` or `Dec128` one, or a complex one. An integer dtype and `BInt` are
+`Decimal` or `Dec128` one, or a complex one. `mean`, `variance` and `cov` also take `Rational`, while `stddev` and `corrcoef` need a square root. An integer dtype and `BInt` are
 refused at compile time, since their division truncates and a mean would be
 silently wrong; `astype` turns an integer matrix into a floating-point one.
 Over `Decimal` the answers are exact where the arithmetic is:
@@ -933,7 +933,7 @@ def main() raises:
     print(spread(la.matrix[Int32]([[3, 9]])))        # 6
 ```
 
-A Mojo scalar such as `Float64` does not conform to `la.Numeric`, and `BInt`, `Decimal`, `Dec128` and the complex types do. Thus, a function for those is a second one with the same name:
+A Mojo scalar such as `Float64` does not conform to `la.Numeric`, and `BInt`, `Decimal`, `Dec128`, `Rational` and the complex types do. Thus, a function for those is a second one with the same name:
 
 ```mojo
 import linamo as la
@@ -1302,12 +1302,12 @@ la.transpose(M)` with `S` symmetric, a few ulps short of it, which is what the
 tolerances are for. A complex matrix is compared with its plain transpose,
 not the conjugate one.
 
-`trace`, `det` and `matrix_power` also take `BInt`, `Decimal` and `Dec128`, and
-`lu`, `solve`, `solve_lu` and `inv` take `Decimal` and `Dec128`. `cholesky`, `qr`,
+`trace`, `det` and `matrix_power` also take `BInt`, `Decimal`, `Dec128` and `Rational`, and
+`lu`, `solve`, `solve_lu` and `inv` take the last three. `cholesky`, `qr`,
 `lstsq`, `svd`, `cond`, `matrix_rank` and `pinv` take none of them, since they need a
-square root. `norm` does: its sums
+square root. `norm` takes all but `Rational`: its sums
 are exact over `BInt`, `Decimal` and `Dec128`, and `"fro"` takes `Decimal`'s square root,
-though not `BInt`'s, which truncates. `issymmetric` does too, and over these
+though not `BInt`'s, which truncates. `issymmetric` takes all four, and over these
 types it is always exact. See
 [Arbitrary-precision elements](#arbitrary-precision-elements) for what division
 means there.
@@ -1407,8 +1407,8 @@ Mojo's messages about origins and overloads can be long. The following table lis
 <!-- mdbook: page file="arbitrary-precision.md" -->
 ## Arbitrary-precision elements
 
-`Matrix` takes an element type, so `Matrix[BInt]`, `Matrix[Decimal]` and
-`Matrix[Dec128]` are ordinary matrices holding
+`Matrix` takes an element type, so `Matrix[BInt]`, `Matrix[Decimal]`,
+`Matrix[Dec128]` and `Matrix[Rational]` are ordinary matrices holding
 [Decimo](https://github.com/forfudan/decimo) numbers. They are not a separate
 API: the operators and routines have the same names, and Linamo re-exports the
 element types so that using them costs no second import. A few routines need
@@ -1436,7 +1436,7 @@ la.from_string[la.BInt]("[[1, 2], [3, 4]]")  # asks `Parsable` to read it
 ```
 
 Elimination is there too — `lu`, `det`, `solve`, `inv`, and `a**-1` through
-them — but it wants a *decimal* element:
+them — but it wants a *decimal* or a *rational* element:
 
 ```mojo
 import linamo as la
@@ -1454,11 +1454,27 @@ the type's precision. The answer is approximate, with more digits than
 `Float64` gives: a `BigDecimal` inverse is right to about 28 significant digits.
 `BigInt` division truncates, and the inverse of an integer matrix is made of
 fractions, so `lu`, `solve` and `inv` do not compile over `BigInt`, and `a**-1`
-raises. To solve such a system, build the matrix over `Decimal`, for example with `la.from_string[la.Decimal]`. `det` does work: a determinant of integers is an integer, and it is
+raises. To solve such a system, build the matrix over `Rational` or `Decimal`. `det` does work: a determinant of integers is an integer, and it is
 computed exactly.
 
+A `Rational` is a fraction of two `BInt`, so its division is exact, and so are `lu`, `solve` and `inv` over it. For example:
+
+```mojo
+import linamo as la
+
+def main() raises:
+    var A = la.matrix[la.Rational]([[3, 2, 1], [2, 3, 1], [1, 2, 3]])
+    var b = la.matrix[la.Rational]([[39], [34], [26]])
+    var x = la.solve(A, b)
+    print(x)                                  # 37/4, 17/4, 11/4
+    print(x[0, 0] == la.Rational(37, 4))      # True
+    print(la.from_string[la.Rational]("[[1/2, 0.25]]"))  # 1/2, 1/4
+```
+
+Over `Decimal`, the second element of `x` is `4.249999999999999999999999999`. However, the numerators and denominators can grow with every step of an elimination, so `Rational` is for small matrices.
+
 The element types Linamo re-exports are exactly those that conform to
-`decimo.Numeric`, under both of Decimo's spellings. All three also conform to
+`decimo.Numeric`, under both of Decimo's spellings. All four also conform to
 `decimo.Parsable`, which is what `from_string` above asks for — the two traits
 are separate because the capabilities are, and a routine asks for whichever it
 uses:
@@ -1468,8 +1484,9 @@ uses:
 | `BigInt`     | `BInt`     | arbitrary-precision integer                   |
 | `BigDecimal` | `BDec`     | arbitrary-precision decimal (also `Decimal`)  |
 | `Decimal128` | `Dec128`   | 128-bit exact decimal                         |
+| `Rational`   | `Frac`     | exact fraction of two `BInt`                  |
 
-Decimo's `BigUInt`, `Rational` and `BigFloat` are deliberately not re-exported.
+Decimo's `BigUInt` and `BigFloat` are deliberately not re-exported.
 They do not conform to `Numeric`, so a matrix of them would have no arithmetic,
 and naming them here would promise one. Import them from `decimo` directly if
 you want to store them.
@@ -1478,18 +1495,20 @@ you want to store them.
 
 A "yes" stands for every type in the column. The scalars are Mojo's own types, such as `Float64` and `Int32`.
 
-| Routines | Scalars | `BInt` | `Decimal`, `Dec128` | Complex |
-| --- | --- | --- | --- | --- |
-| `+`, `-`, `*`, `@`, `==`, `!=`, `+=`, `-=`, `*=`, `sum`, `trace`, `norm`, `issymmetric` | yes | yes | yes | yes |
-| `matrix`, `zeros`, `ones`, `full`, `eye`, `diag`, `from_string`, `reshape`, `flatten`, `transpose`, `contiguous`, `broadcast_to` | yes | yes | yes | yes |
-| `/`, `div` | integers truncate | truncates | yes | yes |
-| `det`, `matrix_power` | see below | yes | yes | yes |
-| `lu`, `solve`, `solve_lu`, `inv` | floating-point | no | yes | yes |
-| `mean`, `variance`, `stddev`, `cov`, `corrcoef` | floating-point | no | yes | yes |
-| `cholesky`, `qr`, `lstsq`, `svd`, `cond`, `matrix_rank`, `pinv` | floating-point | no | no | yes |
-| `sort`, `sort_inplace`, `argsort`, `argmin`, `argmax` | yes | yes | yes | no |
-| `<`, `<=`, `>`, `>=`, `min`, `max`, `prod`, `cumsum`, `cumprod`, `all`, `any` | yes | no | no | no |
-| `//`, `%`, `pow`, `logical_*`, `isclose`, `allclose`, `astype`, `resize`, `arange`, `linspace`, `rand`, `randn`, `load`, `store` | yes | no | no | no |
+| Routines | Scalars | `BInt` | `Decimal`, `Dec128` | `Rational` | Complex |
+| --- | --- | --- | --- | --- | --- |
+| `+`, `-`, `*`, `@`, `==`, `!=`, `+=`, `-=`, `*=`, `sum`, `trace`, `issymmetric` | yes | yes | yes | yes | yes |
+| `norm` | see below | see below | yes | no | yes |
+| `matrix`, `zeros`, `ones`, `full`, `eye`, `diag`, `from_string`, `reshape`, `flatten`, `transpose`, `contiguous`, `broadcast_to` | yes | yes | yes | yes | yes |
+| `/`, `div` | integers truncate | truncates | yes | yes | yes |
+| `det`, `matrix_power` | see below | yes | yes | yes | yes |
+| `lu`, `solve`, `solve_lu`, `inv` | floating-point | no | yes | yes | yes |
+| `mean`, `variance`, `cov` | floating-point | no | yes | yes | yes |
+| `stddev`, `corrcoef` | floating-point | no | yes | no | yes |
+| `cholesky`, `qr`, `lstsq`, `svd`, `cond`, `matrix_rank`, `pinv` | floating-point | no | no | no | yes |
+| `sort`, `sort_inplace`, `argsort`, `argmin`, `argmax` | yes | yes | yes | yes | no |
+| `<`, `<=`, `>`, `>=`, `min`, `max`, `prod`, `cumsum`, `cumprod`, `all`, `any` | yes | no | no | no | no |
+| `//`, `%`, `pow`, `logical_*`, `isclose`, `allclose`, `astype`, `resize`, `arange`, `linspace`, `rand`, `randn`, `load`, `store` | yes | no | no | no | no |
 
 `det` does not compile over the integer dtypes. `matrix_power` does, for an exponent that is not negative. `isclose`, `allclose`, `linspace` and `randn` need a floating-point type, and `"fro"`, the default of `norm`, does not take integers or `BInt`, as it needs a square root.
 
